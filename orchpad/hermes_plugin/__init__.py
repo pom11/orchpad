@@ -9,10 +9,14 @@ from __future__ import annotations
 
 from typing import Any
 
-try:  # loaded as a package by Hermes or by tests
-    from . import tools as _tools
-except ImportError:  # pragma: no cover - direct import without package parent
-    import tools as _tools  # type: ignore[no-redef]
+# Hermes loads this directory as a package (``hermes_plugins.orchpad``), so the
+# plugin's own modules are reachable only through the package parent.  A bare
+# ``import tools`` fallback must never come back: in a Hermes process the name
+# ``tools`` is Hermes' own top-level package, and an ImportError raised *inside*
+# tools.py (e.g. the ``orchpad`` distribution missing from the runtime) would
+# land there and resurface as a misleading
+# ``module 'tools' has no attribute 'build_handlers'``.
+from . import tools as _tools
 
 TOOLSET = "orchpad"
 EMOJI = "\U0001f5d2"

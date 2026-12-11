@@ -445,3 +445,119 @@ def test_cli_install_plain_and_profile(tmp_path, capsys):
     )
     assert "coder" in capsys.readouterr().out
     assert (root / "profiles" / "coder" / "plugins" / "orchpad").is_dir()
+
+
+# --- regression: the plugin must only ever bind its OWN tools module -----------
+#
+# In a Hermes process a bare ``import tools`` binds Hermes' top-level ``tools``
+# package (the hermes-agent install root is first on sys.path). The old
+# ``except ImportError: import tools`` fallback therefore converted any
+# ImportError raised inside tools.py — e.g. the orchpad distribution missing
+# from the runtime — into
+# ``AttributeError: module 'tools' has no attribute 'build_handlers'``,
+# indistinguishable from a broken plugin (52 hits in the operator's
+# errors.log on 2026-11-25..12-11).
+
+
+def _load_flat_plugin(tmp_path, module_name="hermes_plugins.orchpad"):
+    """Import the plugin exactly as Hermes' directory loader does.
+
+    Mirrors ``PluginManager._load_directory_module``: a flat copy of the
+    plugin files, a synthetic package parent via ``spec_from_file_location``
+    with ``submodule_search_locations``, registered in ``sys.modules`` before
+    ``exec_module``.
+    """
+    import importlib.util
+    import sys
+    import types
+
+    plugin_dir = tmp_path / "plugins" / "orchpad"
+    plugin_dir.mkdir(parents=True)
+    for name in ("__init__.py", "tools.py", "plugin.yaml"):
+        (plugin_dir / name).write_bytes((plugin_source() / name).read_bytes())
+
+    parent_name, _, leaf = module_name.rpartition(".")
+    if parent_name and parent_name not in sys.modules:
+        parent = types.ModuleType(parent_name)
+        parent.__path__ = []
+        sys.modules[parent_name] = parent
+
+    init_file = plugin_dir / "__init__.py"
+    spec = importlib.util.spec_from_file_location(
+        module_name, init_file, submodule_search_locations=[str(plugin_dir)]
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    module.__package__ = module_name
+    module.__path__ = [str(plugin_dir)]
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        for name in list(sys.modules):
+            if name == module_name or name.startswith(module_name + "."):
+                del sys.modules[name]
+        raise
+    return module
+
+
+def test_loader_style_import_binds_plugin_own_tools(tmp_path):
+    import sys
+
+    module = _load_flat_plugin(tmp_path)
+    try:
+        bound = module._tools
+        assert bound.__name__ == "hermes_plugins.orchpad.tools"
+        assert callable(bound.build_handlers)
+        assert bound is not sys.modules.get("tools")
+    finally:
+        for name in list(sys.modules):
+            if name.startswith("hermes_plugins.orchpad"):
+                del sys.modules[name]
+
+
+def test_missing_orchpad_raises_honest_importerror(tmp_path, monkeypatch):
+    """With the orchpad distribution absent, the load must fail *naming orchpad*.
+
+    Before the fix the fallback swallowed this and register() later blamed
+    Hermes' own ``tools`` package for lacking ``build_handlers``.
+    """
+    import sys
+
+    class _BlockOrchpad:
+        def find_module(self, name, path=None):
+            return None
+
+        def find_spec(self, name, path=None, target=None):
+            if name == "orchpad" or name.startswith("orchpad."):
+                raise ModuleNotFoundError(f"No module named {name!r}")
+            return None
+
+    blocker = _BlockOrchpad()
+    sys.meta_path.insert(0, blocker)
+    saved = {
+        name: module
+        for name, module in sys.modules.items()
+        if name == "orchpad" or name.startswith("orchpad.")
+    }
+    for name in saved:
+        del sys.modules[name]
+    try:
+        with pytest.raises(ModuleNotFoundError, match="orchpad"):
+            _load_flat_plugin(tmp_path, "hermes_plugins.orchpad_missing_probe")
+    finally:
+        sys.meta_path.remove(blocker)
+        sys.modules.update(saved)
+        for name in list(sys.modules):
+            if name.startswith("hermes_plugins.orchpad_missing_probe"):
+                del sys.modules[name]
+
+
+def test_no_bare_tools_import_in_plugin_package():
+    """Audit gate: no bare ``import tools`` anywhere in the shipped plugin files."""
+    import re
+
+    bare = re.compile(r"^\s*import\s+tools\b|^\s*from\s+tools(\.|\s+import)", re.M)
+    for name in ("plugin.yaml", "__init__.py", "tools.py"):
+        source = (plugin_source() / name).read_text()
+        assert not bare.search(source), f"bare 'import tools' found in {name}"
