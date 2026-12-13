@@ -25,6 +25,20 @@ CACHE_TTL_SECONDS = 300
 
 FIELD_ACTIONS = ("due", "remind", "repeat", "notes", "url", "tags", "parent")
 
+#: Every verb ``orchpad_update`` accepts — the single source of truth for
+#: both the served schema enum and the refusal that names them.
+ACTION_VERBS = (
+    "check",
+    "begin",
+    "star",
+    "priority",
+    "edit",
+    "move",
+    "delete",
+    "restore",
+    *FIELD_ACTIONS,
+)
+
 _ADDED_FIELD_SCHEMA: dict[str, Any] = {
     "due": {
         "type": "string",
@@ -107,17 +121,7 @@ UPDATE_SCHEMA: dict[str, Any] = {
         "id": {"type": "integer", "description": "Orchpad item id."},
         "action": {
             "type": "string",
-            "enum": [
-                "check",
-                "begin",
-                "star",
-                "priority",
-                "edit",
-                "move",
-                "delete",
-                "restore",
-                *FIELD_ACTIONS,
-            ],
+            "enum": list(ACTION_VERBS),
         },
         "value": {
             "description": (
@@ -396,7 +400,10 @@ class OrchpadTools:
             prepared = self._prepare_fields({key: value})
             item = pad.edit_fields(item_id, **prepared)
         else:
-            raise ValueError(f"unknown action {action!r}")
+            raise ValueError(
+                f"unknown action {action!r}; allowed actions: "
+                + ", ".join(ACTION_VERBS)
+            )
         if fields:
             item = pad.edit_fields(item_id, **self._prepare_fields(fields))
         return item.to_dict()

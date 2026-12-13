@@ -561,3 +561,109 @@ def test_no_bare_tools_import_in_plugin_package():
     for name in ("plugin.yaml", "__init__.py", "tools.py"):
         source = (plugin_source() / name).read_text()
         assert not bare.search(source), f"bare 'import tools' found in {name}"
+
+
+# -- update verb surface (t_21551fab) ---------------------------------------------
+#
+# Two regressions pinned here. (1) The plugin registered each tool's BARE
+# JSON Schema, but Hermes reads the served argument list from
+# ``schema["parameters"]`` only — every orchpad tool therefore went out to
+# the model with NO parameters at all, so the caller could never learn the
+# verbs and every verb attempt surfaced as a rejection. (2) The
+# unknown-verb refusal named nothing: it did not list the allowed verbs,
+# so a caller could not self-correct.
+
+
+def _registered(hermes_home):
+    class Context:
+        def __init__(self):
+            self.tools = {}
+
+        def register_tool(self, **kwargs):
+            self.tools[kwargs["name"]] = kwargs
+
+    ctx = Context()
+    register(ctx)
+    return ctx.tools
+
+
+def test_registered_schemas_declare_parameters(hermes_home):
+    for name, entry in _registered(hermes_home).items():
+        schema = entry["schema"]
+        assert schema.get("description"), name
+        params = schema.get("parameters")
+        assert isinstance(params, dict), f"{name} served with no parameters"
+        assert params.get("type") == "object", name
+        assert isinstance(params.get("properties"), dict), name
+        assert params["properties"], f"{name} served with an empty parameter list"
+
+
+def test_update_served_enum_is_the_dispatched_verb_set(hermes_home):
+    params = _registered(hermes_home)["orchpad_update"]["schema"]["parameters"]
+    assert params["properties"]["action"]["enum"] == list(plugin_tools.ACTION_VERBS)
+
+
+def _seed(handlers, description="subject"):
+    out = json.loads(handlers["orchpad_add"]({"description": description}))
+    assert out["ok"] is True
+    return out["item"]["id"]
+
+
+def _update(handlers, item_id, action, value=None, **extra):
+    return json.loads(
+        handlers["orchpad_update"](
+            {"id": item_id, "action": action, "value": value, **extra}
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "action,value",
+    [
+        ("check", None),
+        ("begin", None),
+        ("star", None),
+        ("priority", 2),
+        ("edit", "edited text"),
+        ("move", ["work"]),
+        ("due", "tomorrow"),
+        ("remind", "+1h"),
+        ("repeat", "daily"),
+        ("notes", "a note body"),
+        ("url", "https://example.com"),
+        ("tags", ["alpha"]),
+    ],
+)
+def test_each_update_verb_succeeds(handlers, action, value):
+    item_id = _seed(handlers)
+    out = _update(handlers, item_id, action, value)
+    assert out["ok"] is True, out
+    assert out["item"]["id"] == item_id
+
+
+def test_delete_then_restore_round_trip(handlers):
+    item_id = _seed(handlers)
+    assert _update(handlers, item_id, "delete")["ok"] is True
+    out = _update(handlers, item_id, "restore")
+    assert out["ok"] is True, out
+    assert out["item"]["id"] == item_id
+
+
+def test_parent_verb_links_subtask(handlers):
+    child = _seed(handlers, "subtask")
+    parent = _seed(handlers, "parent task")
+    out = _update(handlers, child, "parent", parent)
+    assert out["ok"] is True, out
+    assert out["item"]["parent"] == parent
+
+
+def test_unknown_verb_refuses_with_the_allowed_list(handlers):
+    item_id = _seed(handlers)
+    for verb in ("done", "complete", "set_status"):
+        out = _update(handlers, item_id, verb)
+        assert out["ok"] is False, f"{verb} must not be accepted"
+        error = out["error"]
+        assert repr(verb) in error or f"'{verb}'" in error
+        assert "allowed actions:" in error
+        for allowed in plugin_tools.ACTION_VERBS:
+            assert allowed in error, f"{allowed} missing from the refusal"
