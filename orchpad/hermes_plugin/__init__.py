@@ -27,10 +27,16 @@ def register(ctx: Any) -> None:
 
     handlers = _tools.build_handlers(_tools.OrchpadTools())
     for name, schema, description in _tools.TOOL_SPECS:
+        # Hermes merges the registered schema under ``name`` into the served
+        # tool definition, so the argument list is read from
+        # ``schema["parameters"]`` only. Handing over the bare JSON Schema
+        # (no ``parameters`` wrapper) served every tool with NO parameters:
+        # the model could not see the verbs and every guessed verb came back
+        # as an unknown-action refusal (t_21551fab).
         ctx.register_tool(
             name=name,
             toolset=TOOLSET,
-            schema=schema,
+            schema={"description": description, "parameters": schema},
             handler=handlers[name],
             emoji=EMOJI,
             description=description,
