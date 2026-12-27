@@ -283,6 +283,24 @@ orchpad-hermes --hermes-home ~/.hermes --profile coder
 `--json` prints the install summary for machine use. Re-running the installer
 is idempotent and only rewrites files whose contents changed.
 
+Inside a session the plugin resolves the active profile the same way Hermes
+does: a Hermes context-local profile scope first, then `HERMES_HOME`, then
+the default root — honouring the `active_profile` sticky file (`hermes
+profile use`) when the environment names nothing. A named profile that
+cannot be resolved is refused with a clear error; the plugin never falls
+back to the default profile's pad, because that is how two orchestrators
+end up sharing one list.
+
+Items a named profile wrote into the shared root pad before this was
+enforced can be found read-only:
+
+```sh
+orchpad-hermes audit-shared --hermes-home ~/.hermes --profile coder
+```
+
+It lists the shared-pad items, flags the ones not present in the profile's
+own pad, and prints a dry-run move plan. It never moves or deletes anything.
+
 The plugin exposes `orchpad_add`, `orchpad_update`, `orchpad_list` and
 `orchpad_promote`. `orchpad_add` and `orchpad_update` accept the reminder
 fields (`due`, `remind_at`, `repeat`, `notes`, `url`, `tags`, `parent`), and
