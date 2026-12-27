@@ -56,9 +56,168 @@ def test_pad_path_follows_profile_home(hermes_home):
     assert Pad(hermes_home / "orchpad").list()[0].description == "from env"
 
 
-def test_default_profile_home_without_env(monkeypatch):
+def test_default_profile_home_without_env(tmp_path, monkeypatch):
     monkeypatch.delenv("HERMES_HOME", raising=False)
-    assert plugin_tools.default_profile_home() == Path.home() / ".hermes"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert plugin_tools.default_profile_home() == tmp_path / ".hermes"
+
+
+def _scratch_hermes_root(tmp_path, *profiles):
+    """A Hermes root (``$HOME/.hermes``) with named profile homes, nothing pinned."""
+
+    root = tmp_path / ".hermes"
+    for name in profiles:
+        (root / "profiles" / name).mkdir(parents=True)
+    return root
+
+
+def test_sticky_profile_never_shares_items_with_another(tmp_path, monkeypatch):
+    """The defect: with no HERMES_HOME and a sticky active_profile, both
+    orchestrators resolved to the shared root pad and saw each other's items."""
+
+    root = _scratch_hermes_root(tmp_path, "alpha", "beta")
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (root / "active_profile").write_text("beta\n", encoding="utf-8")
+
+    assert plugin_tools.resolve_profile_home() == (root / "profiles" / "beta", "sticky")
+    plugin_tools.OrchpadTools().add(description="beta note")
+    # beta's item never reaches the shared pad or alpha's pad, and beta
+    # never sees items that are already sitting there.
+    (root / "orchpad").mkdir()
+    Pad(root / "orchpad").add_note("alpha note")
+    Pad(root / "profiles" / "alpha" / "orchpad").add_note("private to alpha")
+    listed = json.loads(
+        plugin_tools.build_handlers(plugin_tools.OrchpadTools())["orchpad_list"]({})
+    )
+    descriptions = [item["description"] for item in listed["items"]]
+    assert descriptions == ["beta note"]
+
+
+def test_env_pin_beats_sticky(tmp_path, monkeypatch):
+    root = _scratch_hermes_root(tmp_path, "alpha", "beta")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "alpha"))
+    (root / "active_profile").write_text("beta", encoding="utf-8")
+    assert plugin_tools.default_profile_home() == root / "profiles" / "alpha"
+
+
+def test_default_profile_still_uses_root_pad(tmp_path, monkeypatch):
+    root = _scratch_hermes_root(tmp_path, "alpha")
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (root / "active_profile").write_text("default", encoding="utf-8")
+    assert plugin_tools.default_pad_path() == root / "orchpad"
+    plugin_tools.OrchpadTools().add(description="default profile item")
+    assert Pad(root / "orchpad").list()[0].description == "default profile item"
+
+
+def test_unresolvable_named_profile_refuses(tmp_path, monkeypatch):
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (root / "active_profile").write_text("ghost", encoding="utf-8")
+    with pytest.raises(plugin_tools.PadHomeError) as excinfo:
+        plugin_tools.default_pad_path()
+    assert "ghost" in str(excinfo.value)
+    assert "shared" in str(excinfo.value)
+    # The refusal surfaces as a tool error, never as writes to the root pad.
+    result = json.loads(
+        plugin_tools.build_handlers(plugin_tools.OrchpadTools())["orchpad_add"](
+            {"description": "stranded"}
+        )
+    )
+    assert result["ok"] is False
+    assert not (root / "orchpad").exists()
+
+
+def test_hermes_scope_override_wins(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    module = types.ModuleType("hermes_constants")
+    module.get_hermes_home_override = lambda: str(tmp_path / "scoped")
+    monkeypatch.setitem(sys.modules, "hermes_constants", module)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "other"))
+    home, source = plugin_tools.resolve_profile_home()
+    assert home == tmp_path / "scoped"
+    assert source == "hermes"
+
+
+def test_hermes_override_ignored_for_explicit_env(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    module = types.ModuleType("hermes_constants")
+    module.get_hermes_home_override = lambda: str(tmp_path / "scoped")
+    monkeypatch.setitem(sys.modules, "hermes_constants", module)
+    home, source = plugin_tools.resolve_profile_home(
+        {"HERMES_HOME": str(tmp_path / "pinned")}
+    )
+    assert home == tmp_path / "pinned"
+    assert source == "env"
+
+
+def test_pad_path_resolves_late(tmp_path, monkeypatch):
+    """A tools object built before the profile is pinned follows the pin."""
+
+    root = _scratch_hermes_root(tmp_path, "alpha")
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    tools = plugin_tools.OrchpadTools()
+    monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "alpha"))
+    assert tools.pad_path == root / "profiles" / "alpha" / "orchpad"
+
+
+def test_audit_shared_root_is_read_only(tmp_path, capsys):
+    root = _scratch_hermes_root(tmp_path, "alpha")
+    shared = Pad(root / "orchpad")
+    shared.add_task("stranded follow-up", boards=["ops"])
+    shared.add_note("note mirrored in alpha")
+    Pad(root / "profiles" / "alpha" / "orchpad").add_note(
+        "note mirrored in alpha"
+    )
+    before = {
+        path.name: path.read_bytes()
+        for path in (root / "orchpad").glob("*.json")
+    }
+
+    rc = hermes_main(
+        [
+            "audit-shared",
+            "--hermes-home",
+            str(root),
+            "--profile",
+            "alpha",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    result = json.loads(capsys.readouterr().out)
+    assert [entry["summary"] for entry in result["foreign"]] == [
+        "stranded follow-up"
+    ]
+    assert [entry["summary"] for entry in result["default_profile"]] == [
+        "note mirrored in alpha"
+    ]
+    assert result["plan"][0].startswith("dry run")
+    assert "would move item" in result["plan"][1]
+    assert result["moved"] == 0
+    # Nothing on disk changed.
+    after = {
+        path.name: path.read_bytes()
+        for path in (root / "orchpad").glob("*.json")
+    }
+    assert after == before
+
+
+def test_audit_shared_root_requires_named_profile(tmp_path, capsys):
+    rc = hermes_main(
+        ["audit-shared", "--hermes-home", str(tmp_path), "--json"]
+    )
+    assert rc == 2
+    assert "--profile" in capsys.readouterr().err
 
 
 def test_add_task_and_note(handlers):

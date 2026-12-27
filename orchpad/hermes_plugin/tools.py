@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -194,18 +195,109 @@ class KanbanError(RuntimeError):
     """A ``hermes kanban`` call failed or returned something unreadable."""
 
 
-def default_profile_home(env: Mapping[str, str] | None = None) -> Path:
-    """Return the active Hermes profile home.
+class PadHomeError(RuntimeError):
+    """The active Hermes profile home cannot be resolved safely.
 
-    Hermes exports ``HERMES_HOME`` for the active profile; when it is unset
-    the process is on the default profile at ``~/.hermes``.
+    Raised instead of falling back to the shared default-profile pad: a pad
+    under the Hermes root belongs to the *default* profile, so serving it to
+    a named profile is how two orchestrators end up sharing one pad.
     """
 
-    values = os.environ if env is None else env
+
+_PROFILE_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]*\Z")
+
+
+def _hermes_override_home() -> Path | None:
+    """Home of Hermes' context-local profile scope, when running inside Hermes.
+
+    Hermes binds a named profile context-locally (``hermes_constants``)
+    without touching ``os.environ``; that override is the authority Hermes
+    itself uses, so it wins over the environment. Read through ``sys.modules``
+    semantics via a guarded import: standalone installs have no Hermes.
+    """
+
+    try:
+        import hermes_constants  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    try:
+        override = hermes_constants.get_hermes_home_override()
+    except Exception:
+        return None
+    return Path(override) if override else None
+
+
+def _default_hermes_root(values: Mapping[str, str]) -> Path:
+    home = (values.get("HOME") or "").strip()
+    if home:
+        return Path(os.path.expanduser(home)) / ".hermes"
+    try:
+        return Path.home() / ".hermes"
+    except RuntimeError:
+        return Path(".hermes")
+
+
+def _sticky_profile_name(root: Path) -> str:
+    """Profile name from Hermes' ``active_profile`` file (``hermes profile use``)."""
+
+    try:
+        return (root / "active_profile").read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def resolve_profile_home(
+    env: Mapping[str, str] | None = None
+) -> tuple[Path, str]:
+    """Return ``(profile home, source)`` for the active Hermes profile.
+
+    Resolution mirrors Hermes' own precedence — context-local override, then
+    ``HERMES_HOME``, then the default root, with the ``active_profile``
+    sticky file applied when the environment names nothing. A sticky name
+    that cannot be resolved raises :class:`PadHomeError` rather than
+    silently serving the default profile's (shared) pad.
+
+    The Hermes override is only consulted when ``env`` is ``None`` (the
+    ambient process); an explicit mapping is honoured verbatim, so tests
+    and embedding callers stay deterministic.
+    """
+
+    if env is None:
+        override = _hermes_override_home()
+        if override is not None:
+            return override, "hermes"
+        values: Mapping[str, str] = os.environ
+    else:
+        values = env
     configured = values.get("HERMES_HOME", "").strip()
     if configured:
-        return Path(configured).expanduser()
-    return Path.home() / ".hermes"
+        return Path(configured).expanduser(), "env"
+    root = _default_hermes_root(values)
+    name = _sticky_profile_name(root)
+    if name and name != "default":
+        if not _PROFILE_ID_RE.match(name):
+            raise PadHomeError(
+                f"the active Hermes profile {name!r} is not a valid profile "
+                f"name; refusing to fall back to the shared default pad at "
+                f"{root / 'orchpad'}. Start this session with "
+                f"'hermes -p <name>' or set HERMES_HOME explicitly."
+            )
+        home = root / "profiles" / name
+        if not home.is_dir():
+            raise PadHomeError(
+                f"the active Hermes profile is {name!r} but its home "
+                f"{home} does not exist; refusing to fall back to the shared "
+                f"default pad at {root / 'orchpad'}. Create the profile or "
+                f"start this session with 'hermes -p {name}'."
+            )
+        return home, "sticky"
+    return root, "default"
+
+
+def default_profile_home(env: Mapping[str, str] | None = None) -> Path:
+    """Return the active Hermes profile home (see :func:`resolve_profile_home`)."""
+
+    return resolve_profile_home(env)[0]
 
 
 def default_pad_path(env: Mapping[str, str] | None = None) -> Path:
@@ -282,13 +374,23 @@ class OrchpadTools:
         cache_ttl: float = CACHE_TTL_SECONDS,
         clock: Callable[[], float] | None = None,
     ) -> None:
-        self.pad_path = (
-            Path(pad_path).expanduser() if pad_path is not None else default_pad_path()
+        self._pad_path = (
+            Path(pad_path).expanduser() if pad_path is not None else None
         )
         self._runner = runner or run_hermes
         self._cache_ttl = cache_ttl
         self._clock = clock or time.monotonic
         self._status_cache: dict[str, tuple[float, str | None]] = {}
+
+    @property
+    def pad_path(self) -> Path:
+        """Resolved per access: the plugin may load before the CLI pins
+        ``HERMES_HOME``, so freezing it at construction time can serve the
+        default profile's shared pad to a named profile."""
+
+        if self._pad_path is None:
+            return default_pad_path()
+        return self._pad_path
 
     @property
     def pad(self) -> Pad:
@@ -556,7 +658,13 @@ def build_handlers(tools: OrchpadTools) -> dict[str, Callable[..., str]]:
     def _json_result(call: Callable[[], dict[str, Any]]) -> str:
         try:
             return json.dumps({"ok": True, **call()}, ensure_ascii=False)
-        except (KeyError, TypeError, ValueError, KanbanError) as exc:
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            KanbanError,
+            PadHomeError,
+        ) as exc:
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
     def add(args: Mapping[str, Any], **_: Any) -> str:
