@@ -366,7 +366,16 @@ class Pad:
             status="pending",
             created_at=stamp,
             updated_at=stamp,
-            links=dict(item.links),
+            # The kanban link names THIS occurrence's card. Inheriting it
+            # would make the auto-check in orchpad_list complete every
+            # fresh occurrence against the already-finished card, forever.
+            # The next occurrence starts without a card; free-form links
+            # (reference data, not per-occurrence work) carry over.
+            links={
+                key: value
+                for key, value in item.links.items()
+                if key != "kanban"
+            },
             due=dates.advance(item.due, item.repeat, now_=moment),
             remind_at=dates.advance(item.remind_at, item.repeat, now_=moment),
             repeat=item.repeat,

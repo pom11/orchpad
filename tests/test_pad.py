@@ -13,6 +13,35 @@ def pad(tmp_path):
     return Pad(tmp_path / "pad")
 
 
+def test_next_occurrence_does_not_inherit_the_kanban_link(pad):
+    """A fresh repeat occurrence starts without the old occurrence's card.
+
+    The defect: ``_next_occurrence`` copied every link, so the inherited
+    kanban link made the auto-check in ``orchpad_list`` complete each new
+    occurrence against the already-finished card and spawn yet another —
+    forever.  Free-form links still carry over; the card link does not.
+    """
+
+    item = pad.add_task("standup notes", repeat="daily")
+    pad.link(item.id, "kanban", "work/t_1")
+    pad.link(item.id, "source", "https://example.invalid/standup")
+
+    done, occurrence = pad.check(item.id)
+
+    assert done.status == "done"
+    assert done.links["kanban"] == "work/t_1"
+    assert "kanban" not in occurrence.links
+    assert occurrence.links == {"source": "https://example.invalid/standup"}
+    # The fresh occurrence is pending and unlinked: a later list call
+    # leaves it alone until it earns its own card.
+    assert occurrence.status == "pending"
+    # Checking it again simply repeats normally — two open copies of one
+    # repeating task, no auto-check ghost.
+    done_again, next_time = pad.check(occurrence.id)
+    assert done_again.status == "done"
+    assert "kanban" not in next_time.links
+
+
 def test_add_task_defaults(pad):
     item = pad.add_task("write the core")
     assert isinstance(item.id, int)
