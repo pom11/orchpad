@@ -333,11 +333,127 @@ def test_promote_creates_card_links_and_marks_in_progress(tools):
         "--body-file",
         "-",
         "--json",
+        "--idempotency-key",
+        plugin_tools.promote_idempotency_key(tools.pad_path, item["id"]),
         "--assignee",
         "coder",
     ]
     assert "draft the release notes" in stdin
     assert "#" in stdin and "orchpad" in stdin.lower()
+
+
+def test_promote_twice_returns_the_existing_card_without_a_second_one(tools):
+    """A linked item is never promoted into a second card.
+
+    The defect: promote created a card first and linked it afterwards with
+    no already-linked guard, so any second promote of the same item made a
+    second card and silently overwrote the first card's link.
+    """
+
+    item = tools.add(description="wire the gate")
+    runner = StubRunner(create={"id": "t_500", "status": "ready"})
+    tools._runner = runner
+
+    first = tools.promote(item["id"], "work")
+    assert first["kanban"] == "work/t_500"
+    assert first["item"]["links"] == {"kanban": "work/t_500"}
+
+    second = tools.promote(item["id"], "work")
+    assert second["kanban"] == "work/t_500"
+    assert second["already_linked"] is True
+
+    # Even a different board never replaces an existing link.
+    third = tools.promote(item["id"], "other")
+    assert third["kanban"] == "work/t_500"
+    assert third["item"]["links"] == {"kanban": "work/t_500"}
+
+    # Only the first promote ever reached kanban.
+    assert [argv for argv, _ in runner.calls if "create" in argv] == [
+        runner.calls[0][0]
+    ]
+
+
+def test_promote_idempotency_key_is_scoped_to_pad_and_item(tmp_path):
+    key_a7 = plugin_tools.promote_idempotency_key(tmp_path / "pad-a", 7)
+    assert plugin_tools.promote_idempotency_key(tmp_path / "pad-a", 7) == key_a7
+    assert isinstance(key_a7, str) and "7" in key_a7
+    # A different item on the same pad, or the same item id on a different
+    # pad, must not dedupe onto this card.
+    assert plugin_tools.promote_idempotency_key(tmp_path / "pad-a", 8) != key_a7
+    assert plugin_tools.promote_idempotency_key(tmp_path / "pad-b", 7) != key_a7
+    # A string path resolves to the same key as the Path.
+    assert plugin_tools.promote_idempotency_key(str(tmp_path / "pad-a"), 7) == key_a7
+
+
+def test_promote_sends_the_idempotency_key_on_create(tools):
+    item = tools.add(description="real work")
+    runner = StubRunner()
+    tools._runner = runner
+    tools.promote(item["id"], "work")
+    argv = runner.calls[0][0]
+    at = argv.index("--idempotency-key")
+    assert argv[at + 1] == plugin_tools.promote_idempotency_key(
+        tools.pad_path, item["id"]
+    )
+
+
+def test_promote_link_back_failure_keeps_the_card_id(tmp_path):
+    """A failed link-back surfaces the card id, and a retry re-links it.
+
+    The defect: any failure between create and link lost the card id from
+    the message — an orphan card whose only record was gone, with a retry
+    making a second one.
+    """
+
+    pad_path = tmp_path / "pad"
+    tools = plugin_tools.OrchpadTools(pad_path)
+    item = tools.add(description="promote me")
+    good_document = (pad_path / "storage.json").read_bytes()
+
+    class CreateThenCorrupt:
+        """Deterministic create; the first create also corrupts the pad."""
+
+        def __init__(self):
+            self.corrupt = True
+            self.calls = []
+
+        def __call__(self, argv, stdin=""):
+            self.calls.append((list(argv), stdin))
+            if "create" in argv and self.corrupt:
+                self.corrupt = False
+                (pad_path / "storage.json").write_text("{ broken", encoding="utf-8")
+            return json.dumps({"id": "t_900", "status": "ready"})
+
+    runner = CreateThenCorrupt()
+    tools._runner = runner
+    handlers = plugin_tools.build_handlers(tools)
+
+    payload = json.loads(
+        handlers["orchpad_promote"]({"id": item["id"], "board": "work"})
+    )
+    assert payload["ok"] is False
+    # The card id is NOT lost: it rides back on the error payload.
+    assert payload["kanban"] == "work/t_900"
+    assert "could not be linked" in payload["error"]
+    assert "retry" in payload["error"].lower()
+
+    # Operator repairs the document and retries: the retry carries the
+    # SAME idempotency key, so hermes finds the existing card again and
+    # the link finally lands.
+    (pad_path / "storage.json").write_bytes(good_document)
+    retry = json.loads(
+        handlers["orchpad_promote"]({"id": item["id"], "board": "work"})
+    )
+    assert retry["ok"] is True
+    assert retry["kanban"] == "work/t_900"
+    assert retry["item"]["links"] == {"kanban": "work/t_900"}
+
+    keys = [
+        argv[argv.index("--idempotency-key") + 1]
+        for argv, _ in runner.calls
+        if "create" in argv
+    ]
+    assert len(keys) == 2 and keys[0] == keys[1]
 
 
 def test_promote_defaults_title_to_first_line(tools):

@@ -11,6 +11,7 @@ the shape Hermes expects from a tool handler.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from orchpad import Pad, dates
 from orchpad.model import KINDS, PRIORITIES
+from orchpad.store import StoreError
 
 CACHE_TTL_SECONDS = 300
 
@@ -92,7 +94,9 @@ LIST_DESCRIPTION = (
 PROMOTE_DESCRIPTION = (
     "Promote an orchpad item to a kanban card for a worker. Creates the card "
     "with the item text plus a back-reference, then records the card in "
-    "links['kanban'] and marks the item in progress."
+    "links['kanban'] and marks the item in progress. An item that already "
+    "has a card returns that card — a second promote never makes a second "
+    "one, and a retry of a half-finished promote finds the same card."
 )
 
 ADD_SCHEMA: dict[str, Any] = {
@@ -193,6 +197,38 @@ Runner = Callable[[Sequence[str], str], str]
 
 class KanbanError(RuntimeError):
     """A ``hermes kanban`` call failed or returned something unreadable."""
+
+
+class LinkBackError(KanbanError):
+    """A kanban card was created but could not be recorded on the item.
+
+    Carries the ``board/card`` link so the card id is never lost: the
+    caller can retry, and the retry's idempotency key (see
+    :func:`promote_idempotency_key`) makes hermes return the SAME card
+    instead of creating a second one.
+    """
+
+    def __init__(self, kanban: str, message: str) -> None:
+        super().__init__(message)
+        self.kanban = kanban
+
+
+def promote_idempotency_key(
+    pad_path: str | os.PathLike[str], item_id: int
+) -> str:
+    """The ``hermes kanban create --idempotency-key`` value for one pad item.
+
+    Hermes returns the existing task id when a non-archived task with the
+    key exists, so a retry of a half-finished promote re-links the same
+    card instead of creating a duplicate.  The key is scoped to the pad
+    (hashed: pad paths are user data, and two orchestrators may run
+    identically-sized pads) and to the item id.
+    """
+
+    digest = hashlib.sha256(
+        str(Path(pad_path).expanduser()).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"orchpad-promote/{digest}/item-{item_id}"
 
 
 class PadHomeError(RuntimeError):
@@ -560,6 +596,15 @@ class OrchpadTools:
             raise ValueError(
                 f"item {item_id} is a note; only tasks can be promoted to kanban"
             )
+        existing = item.links.get("kanban")
+        if existing:
+            # One card per item: return the existing card. Overwriting the
+            # link would erase the only record of the first card.
+            return {
+                "item": item.to_dict(),
+                "kanban": existing,
+                "already_linked": True,
+            }
 
         card_title = (title or self._title_from(item.description)).strip()
         if not card_title:
@@ -580,6 +625,8 @@ class OrchpadTools:
             "--body-file",
             "-",
             "--json",
+            "--idempotency-key",
+            promote_idempotency_key(self.pad_path, item.id),
         ]
         if assignee:
             argv.extend(["--assignee", assignee])
@@ -589,11 +636,22 @@ class OrchpadTools:
         except json.JSONDecodeError as exc:
             raise KanbanError(f"hermes kanban returned invalid JSON: {exc}") from exc
         card = _card_id(payload)
+        link = f"{board}/{card}"
 
-        item = pad.link(item.id, "kanban", f"{board}/{card}")
+        try:
+            item = pad.link(item.id, "kanban", link)
+        except (StoreError, OSError) as exc:
+            # The card EXISTS and this was its only record — surface the
+            # link instead of losing it, and say how to retry safely.
+            raise LinkBackError(
+                link,
+                f"card {link} was created but could not be linked back to "
+                f"item {item.id}: {exc}. Retry orchpad_promote: the same "
+                "card is found again through its idempotency key.",
+            ) from exc
         if item.status != "in_progress":
             item = pad.begin(item.id)[0]
-        return {"item": item.to_dict(), "kanban": f"{board}/{card}"}
+        return {"item": item.to_dict(), "kanban": link}
 
     # -- helpers ----------------------------------------------------------
 
@@ -658,6 +716,12 @@ def build_handlers(tools: OrchpadTools) -> dict[str, Callable[..., str]]:
     def _json_result(call: Callable[[], dict[str, Any]]) -> str:
         try:
             return json.dumps({"ok": True, **call()}, ensure_ascii=False)
+        except LinkBackError as exc:
+            # ok=False, but the created card rides along — never lose it.
+            return json.dumps(
+                {"ok": False, "kanban": exc.kanban, "error": str(exc)},
+                ensure_ascii=False,
+            )
         except (
             KeyError,
             TypeError,
