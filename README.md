@@ -1,48 +1,28 @@
 # orchpad
 
-Tasks, boards and notes for the command line, in Python. orchpad is a port of
+A task and notes pad for the command line. Pure Python 3.10+, no runtime
+dependencies, one JSON store per pad. orchpad is a port of
 [taskbook](https://github.com/klaudiosinani/taskbook) (MIT) with the same flat
-flag syntax (`-t`, `-n`, `-c`, `-b`, `@board`, `p:3`, ...) and a number of
-features taskbook does not have.
+flag syntax, plus reminders-style fields (due, remind, repeat, notes, URL,
+tags, subtasks), a concurrency-safe atomic store, `--json` everywhere,
+multi-pad views, an Apple Reminders sync, and a Hermes agent plugin.
 
-Pure Python 3.10+, no runtime dependencies, one JSON store per pad.
-
-## Features
-
-From taskbook:
-
-- tasks and notes organised into boards, with priorities and stars
-- board view, timeline view, search, filtered lists
-- archive on delete, with restore (same id)
-
-Added in orchpad:
-
-- **crash-safe storage**: every write is atomic (temp file, fsync, rename) and
-  a move between the active list and the archive can never lose an item
-- **safe for concurrent writers**: a file lock serialises processes that share a pad
-- **`--json` on every view**, for scripts and agents
-- **`orchpad show` / `orchpad watch`**: one screen with everything, for one pad
-  or many (`--all-under DIR`), built to run under `watch` or on its own loop
-- **multiple pads**: `--pad-dir DIR` or `$ORCHPAD_HOME`
-- **links**: attach references (a ticket, a PR, a kanban card) to any item
-- **reminders-style fields**: due dates, reminder times, repeats (`daily`,
-  `weekdays`, `weekly`, `monthly`, `yearly`, `every N days/weeks`), notes,
-  URLs, tags and subtasks; due-based filters and views
-- **a Python API** (`from orchpad import Pad`)
-- **optional integrations**: a [Hermes](#integrations) agent plugin that gives
-  each agent profile its own pad and can promote an item to a kanban card
-
-Status: early development (0.1.x).
+Status: early development (0.3.x). The CLI surface and storage format may
+still change between minor releases.
 
 ## Install
 
-Requires Python 3.10 or newer. There are no runtime dependencies.
+Requires Python 3.10 or newer.
 
 ```sh
 pip install git+https://github.com/pom11/orchpad
 ```
 
-For development:
+This puts three console scripts on `PATH`: `orchpad`, its alias `op`, and
+`orchpad-hermes` (the Hermes plugin installer). `python -m orchpad` works
+without installing the scripts.
+
+Development install:
 
 ```sh
 git clone https://github.com/pom11/orchpad
@@ -53,264 +33,473 @@ python -m pytest
 
 ## Quick start
 
+CLI — a first session, with its real output (the `due:` date below reflects
+the day of the run):
+
+```console
+$ op -t 'fix README flags @work due:tomorrow'
+Added task 1: fix README flags
+$ op -n 'remember to tag the release @work'
+Added note 2: remember to tag the release
+$ op -t 'demo @work'
+Added task 3: demo
+$ op -c 1
+Updated 1 item.
+$ op
+work
+    3. ☐ demo
+    1. ✔ fix README flags due:2026-12-30
+    2. # remember to tag the release
+
+50% of all tasks complete · 1 done · 0 in progress · 1 pending · 1 notes
+```
+
+Other verbs you will reach for: `-b` (in progress), `-s` (star), `-p ID N`
+(priority), `-f TEXT` (find), `-l today` (filters), `-i` (timeline),
+`--stats`, `-a` (archive), `show`, `watch`. All are listed under
+[actions](#actions).
+
+Python:
+
 ```python
 from orchpad import Pad
 
 pad = Pad()  # $ORCHPAD_HOME or ~/.orchpad
-
 task = pad.add_task("write the release notes", boards=["work"], priority=3)
-note = pad.add_note("remember to bump the version", boards=["work"])
-
-pad.begin(task.id)          # toggle in progress
-pad.star(task.id)           # toggle starred
-pad.check(task.id)          # toggle done
+pad.begin(task.id)
+pad.check(task.id)
 pad.link(task.id, "kanban", "board/t_123")
-
-# Reminders-style fields (all optional)
-reminder = pad.add_task(
-    "pay rent",
-    due="2026-12-01",
-    remind_at="2026-11-30T09:00:00+01:00",
-    repeat="monthly",
-    notes="use the card",
-    url="https://example.invalid/rent",
-    tags=["home", "money"],
-)
-subtask = pad.add_task("find the card", parent=reminder.id)  # same boards
-pad.set_due(reminder.id, "2026-12-02")
-pad.set_tags(reminder.id, ["home"])
-pad.edit_fields(reminder.id, notes="changed", url=None)
-
-pad.list("work")            # active items on a board
-pad.list("done", "task")    # filters combine
-pad.list("today")           # open tasks due today
-pad.list("overdue")         # open tasks past due
-pad.list("upcoming")        # open tasks due in the next seven days
-pad.list("scheduled")       # open tasks with a due date
-pad.list("upcoming", "done")  # add done to include closed tasks
-pad.list("#home")           # has a tag
-pad.find("release")         # case-insensitive substring search
-pad.boards()                # {board: [items]}
-pad.timeline()              # {date: [items]}
-pad.stats()                 # counts plus percent done
-
-pad.delete(task.id)         # move to the archive
-pad.restore(task.id)        # bring it back, same id
-pad.clear()                 # archive every done task
+print(pad.stats())
 ```
 
-Checking a repeating task keeps the done item and creates the next pending
-occurrence with `due` and `remind_at` advanced. Checking a parent that still has
-open subtasks raises an error unless `force=True` (`--force` on the CLI).
-A new subtask inherits its parent's boards unless it names its own `@board`.
+The pad directory defaults to `$ORCHPAD_HOME`, else `~/.orchpad`. Pick another
+pad per command with `--pad-dir DIR`; `op --where` prints the directory in
+use.
 
-Every id is unique per pad and is never reused, including after deletion and
-restore. Unknown ids raise `KeyError`. `delete` and `clear` write to
-`archive.json`; `restore` moves items back to `storage.json`.
+## Command line reference
 
-## Command line
+`orchpad` takes exactly one action per call. Combining two actions is a user
+error (exit 1). With no action, the board view is printed.
 
-Installing the package puts two equivalent console scripts on `PATH`,
-`orchpad` and `op`. `python -m orchpad` works without installing the scripts.
-Pads live in `$ORCHPAD_HOME` or `~/.orchpad`; `--pad-dir DIR` picks another pad and `--where` prints the location
-in use.
+### Actions
 
-```sh
-op                              # board view
-op -t "write release notes @work p:3"
-op -n "remember to tag the release @work"
-op -c 1                         # toggle done
-op -b 1                         # toggle in progress
-op -s 1                         # toggle the star
-op -p 1 3                       # set priority 1, 2 or 3
-op -e 1 "new description"
-op -m 1 work home               # replace the item's boards
-op -f release                   # case-insensitive search
-op -l done                      # filter by status, kind, starred, archived or board
-op -l today                     # also: overdue, upcoming, scheduled, #tag
-op --due 1 2026-12-01           # set a due date (empty clears)
-op --notes 1 "longer notes"     # replace the multi-line notes
-op --url 1 https://example.invalid/x
-op --sub 1 "child task"         # add a subtask of task 1
-op -c 1 --force                 # check a parent with open subtasks
-op -i                           # timeline grouped by creation date
-op --stats
-op -d 1                         # archive
-op -a                           # show the archive
-op -r 1                         # restore from the archive
-op --clear                      # archive every done task
-op show                         # one screen with everything
-op show --all-under DIR         # every pad below DIR, one section each
-op watch                        # redraw show until Ctrl+C
-```
+| Flag | Meaning |
+| --- | --- |
+| *(none)* | Board view of active items, plus footer line |
+| `-t`, `--task DESC...` | Add a task (inline tokens below are parsed out) |
+| `-n`, `--note DESC...` | Add a note (`p:` does not apply) |
+| `--sub PARENT_ID DESC...` | Add a subtask; inherits the parent's boards unless it names its own `@board` |
+| `-c`, `--check ID...` | Toggle `done`; refuses a parent with open subtasks unless `--force` |
+| `-b`, `--begin ID...` | Toggle `in_progress` |
+| `-s`, `--star ID...` | Toggle the star |
+| `-p`, `--priority ID N` | Set priority 1 (normal), 2 (medium) or 3 (high) |
+| `-e`, `--edit ID TEXT...` | Replace an item's description |
+| `-m`, `--move ID BOARD...` | Replace an item's boards |
+| `--due ID WHEN` | Set due date (empty string or `none` clears) |
+| `--remind ID WHEN` | Set reminder datetime (empty string or `none` clears) |
+| `--repeat ID REPEAT` | Set a repeat rule (`none` clears) |
+| `--notes ID TEXT...` | Replace an item's multi-line notes |
+| `--url ID URL` | Set or clear an item's URL |
+| `--tags ID TAG...` | Replace an item's tags |
+| `-l`, `--list [FILTER...]` | List items by status, kind, star, archive or board |
+| `-f`, `--find TEXT...` | Case-insensitive substring search of descriptions |
+| `-i`, `--timeline` | Group active items by creation date, newest first |
+| `--stats` | Task counts and percent done |
+| `-a`, `--archive` | List archived items |
+| `-d`, `--delete ID...` | Move items to the archive |
+| `-r`, `--restore ID...` | Restore archived items, same ids |
+| `--clear` | Archive every done task |
+| `--where` | Print the pad directory |
+| `--pad-dir DIR` | Use this pad directory (combines with any action) |
+| `--force` | Allow `-c` on a parent with open subtasks |
+| `--json` | Emit JSON instead of text (any action) |
+| `-v`, `--version` | Print the version |
 
-New tasks and notes accept `@board` tokens anywhere in the description to
-select boards, and tasks accept `p:2` or `p:3` to set priority; those tokens
-are removed from the stored description. Reminders-style tokens are parsed the
-same way:
+Ids accept spaces or commas (`op -c 1 2`, `op -c 1,2`) and an optional
+leading `@` (`op -c @1`). Ids are unique per pad and never reused, including
+after delete and restore. Commands that also take a value (`-e`, `-m`,
+`--notes`, `--tags`, `--sub`) read the id from the first argument only;
+everything after it is the value, never a second id.
+
+### Inline tokens
+
+`-t`, `-n` and `--sub` parse these tokens out of the description text; what
+remains is the stored description.
+
+| Token | Meaning |
+| --- | --- |
+| `@board` | Put the item on a board (repeatable) |
+| `#tag` | Add a tag (repeatable) |
+| `p:1` / `p:2` / `p:3` | Priority (tasks only) |
+| `due:WHEN` | Due date |
+| `remind:WHEN` | Reminder datetime |
+| `every:REPEAT` | Repeat rule |
+| `url:URL` | Reference URL |
 
 ```sh
 op -t 'pay rent due:2026-12-01 #home'
-op -t 'call mom due:"fri 17:00" remind:+1h'
-op -t 'standup every:weekdays due:today'
+op -t 'standup every:weekdays due:today 09:00'
 ```
 
-`due:` accepts an ISO date or datetime, `today`, `tomorrow`, `mon`..`sun`,
-`+3d`, `+2w` (and `+1h` for a datetime). `remind:` accepts the same forms and
-always stores an offset datetime. `every:` accepts `day`, `weekdays`, `week`,
-`month`, `year`, `none`, or `2d`/`3w`; `#tag` tokens become tags. Commands take
-comma-separated ids (`op -c 1,2`) and a leading `@` is optional (`op -c @1`).
+### WHEN values (`due`, `remind`)
 
-Every read view supports `--json` for machine use: the board view, `--archive`,
-`--list`, `--find`, `--timeline`, `--stats` and `--where`. Writes also accept
-`--json` and return the affected items. Read views end with a footer such as:
+- ISO date: `2026-12-01`
+- ISO datetime with offset: `2026-12-01T17:00:00+01:00`
+- Relative day: `today`, `tomorrow`, `yesterday`
+- Weekday: `mon`..`sun` or full names (`friday`, `tues`, `thur`/`thurs`
+  accepted). A bare weekday resolves to the next matching day, today
+  included; with a time attached, a time that has already passed today rolls
+  the date to next week.
+- Offsets: `+3d`, `+2w` give dates, `+1h` gives a datetime
+- A time may follow a relative day or weekday: `due:today 18:00`
+- An empty string or `none` clears the field
 
+A date without a time stays date-only. A reminder always stores a datetime:
+a date-only reminder value lands at 09:00 local time.
+
+### REPEAT values
+
+`none`, `daily`, `weekdays`, `weekly`, `monthly`, `yearly`, `every N days`,
+`every N weeks` (singular `day`/`week` accepted), plus the shorthands `2d`
+and `3w`. Checking a repeating task keeps the done item and appends a fresh
+pending occurrence with `due` and `remind` advanced past now.
+
+### List filters (`-l`)
+
+All given filters must match (`op -l work #urgent`). Recognised filters:
+
+- Status: `pending`, `in_progress`, `done`
+- Kind: `task`, `note`
+- `starred`, `archived`
+- Due views: `today`, `overdue`, `upcoming` (due within the next 7 days),
+  `scheduled` (has a due date). These show open tasks only unless `done` is
+  also given.
+- `#tag` — has that tag
+- Anything else is treated as a board name
+
+Continuing the session from the quick start:
+
+```console
+$ op -t 'urgent fix due:today 18:00 #urgent'
+Added task 4: urgent fix
+$ op -l today
+  4. ☐ urgent fix due:2026-12-29 18:00 #urgent  [My Board]
+
+33% of all tasks complete · 1 done · 0 in progress · 2 pending · 1 notes
 ```
-50% of all tasks complete · 1 done · 0 in progress · 1 pending · 2 notes
+
+### Output, colour, exit codes
+
+Item lines read `id. symbol description [p2|p3] [★] [due:…|overdue:…]
+[#tag…]` and, in the flat views (`-l`, `-f`, `-a`, `-i`), a trailing
+`[board·board]` tag. Notes render as `#`; statuses as `☐` (pending), `…`
+(in progress), `✔` (done). Unicode symbols are used when stdout's encoding
+can represent them, otherwise ASCII (`[ ]`, `[~]`, `[x]`, boards joined
+with `|`).
+
+ANSI colour is enabled only when all of: stdout is a TTY, `NO_COLOR` is not
+set, and `TERM` is not `dumb`. Overdue items are red, done green, in
+progress yellow, high priority red, medium blue, notes dim.
+`orchpad show`/`watch` add `--color auto|always|never` to override.
+
+Exit codes: `0` success, `1` user error (bad flags, unknown ids, bad
+values — including argparse usage errors), `2` store error (corrupt JSON,
+unsupported schema version, unreadable file).
+
+```console
+$ op -c 999
+error: no item with id 999
+$ echo $?
+1
 ```
 
-ANSI colour is used only on an interactive terminal; piped output is plain and
-`NO_COLOR` disables colour. Terminals whose encoding cannot represent the
-symbols get an ASCII fallback (`[ ]`, `[x]`, `[~]`, `*`).
+### `--json`
 
-Exit codes: `0` success, `1` user error (unknown id, empty description, bad
-flag), `2` store error (unreadable or corrupt pad files).
+Every read action and every write accepts `--json`; reads emit full item
+objects, writes emit the items they created or changed. Continuing the
+session, one write with `--json` (several fields elided; the real output
+lists every field, one per line, indent 2):
 
-## Watching a pad
+```console
+$ op -c 3 --json
+{
+  "items": [
+    {
+      "id": 3,
+      "kind": "task",
+      "description": "demo",
+      "boards": ["work"],
+      "status": "done",
+      "completed_at": "2026-12-29T09:28:18+00:00"
+    }
+  ]
+}
+```
 
-`orchpad show [PAD_DIR ...]` prints one screen with every board and item in a
-pad, then a footer with the combined stats. Each line carries the status
-symbol, description, priority, star, due marker, tags, age and any `kanban`
-link; subtasks are indented under their parent. It is read-only (a shared
-lock, never an item write) and deterministic: boards are sorted by name with
-the default board first, items by status (in progress, pending, done, notes),
-then due date, priority descending, then id. Overdue items are red when colour
-is on and print an `overdue:` marker in plain output. Descriptions are
-truncated with an ellipsis to fit `--width` (default: the terminal width, or
-100 when there is no terminal).
+## `orchpad show` and `orchpad watch`
 
-`--all-under DIR` finds every `*/orchpad/` pad below `DIR` and prints one
-section per pad, headed by the pad directory's parent name, with a combined
-footer. `--archived` adds archived items (marked `[archived]`), `--json` emits
-the same data for machines, and `--color auto|always|never` controls ANSI
-colour. A pad with no items prints `Empty pad.` and exits `0`.
-
-For a live view, use the system `watch` command with forced colour:
+`show` renders whole pads, one pad per command or many at once.
 
 ```sh
-watch -c orchpad show --color always
+orchpad show                      # the default pad
+orchpad show PAD_DIR ...          # several pads, named headers
+orchpad show --all-under DIR      # every */orchpad/ directory below DIR
 ```
 
-Stock macOS has no `watch`; use the built-in loop instead. It clears the
-screen, redraws whenever the pad files change (or every 30 seconds), and exits
-`0` on Ctrl+C:
+| Option | Meaning |
+| --- | --- |
+| `PAD_DIR ...` | Pad directories (default: `$ORCHPAD_HOME` or `~/.orchpad`) |
+| `--all-under DIR` | Discover every `*/orchpad/` pad below DIR (repeatable) |
+| `-a`, `--archived` | Include archived items in the display, marked `[archived]` |
+| `--json` | Emit the whole view as JSON |
+| `--color {auto,always,never}` | Colour override (default `auto`) |
+| `--width N` | Line width, minimum 20 (default: terminal width, else 100) |
 
-```sh
-orchpad watch
-orchpad watch --all-under DIR -n 1
-```
+A header names a pad by its parent directory, so two pad directories that
+share a parent print identical headers.
+
+Items are grouped by board (default board first), sorted by status
+(`in_progress`, `pending`, `done`, notes), then due date, then priority
+descending, then id; subtasks are indented under their parent. Each line
+carries an age suffix (`now`, `3m`, `5h`, `2d`) and, when set,
+`kanban:BOARD/CARD`. Descriptions are truncated with an ellipsis to fit the
+width. The footer counts active items only.
+
+`watch` takes the same options plus `-n SECONDS` (poll interval, default 2,
+must be positive). It clears the screen and redraws only when
+`storage.json`/`archive.json` change or every 30 seconds. Ctrl+C exits 0.
+On systems with a `watch` command you can also use it directly:
+`watch -c orchpad show --color always`.
+
+`show` never creates a pad directory, and a pad directory that does not
+exist (or holds no files) prints `Empty pad.` followed by the zeroed
+footer, and exits 0 — see [Limitations](#limitations).
 
 ## Python API
 
-| Method | Purpose |
+`from orchpad import Pad` — every method mirrors a CLI action.
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `Pad(path=None, *, clock=None)` | `Pad` | Default path `$ORCHPAD_HOME` / `~/.orchpad` |
+| `add_task(desc, boards=None, priority=1, *, due=None, remind_at=None, repeat=None, notes=None, url=None, tags=None, parent=None)` | `Item` | Status starts `pending` |
+| `add_note(desc, boards=None, *, due=None, remind_at=None, repeat=None, notes=None, url=None, tags=None, parent=None)` | `Item` | Notes have no status or priority |
+| `check(*ids, force=False)` | `list[Item]` | Toggle done; `force` allows a parent with open subtasks; repeating tasks append the next occurrence |
+| `begin(*ids)` | `list[Item]` | Toggle in progress |
+| `star(*ids)` | `list[Item]` | Toggle the star |
+| `set_priority(id, priority)` | `Item` | 1, 2 or 3 (tasks only) |
+| `edit(id, desc)` | `Item` | Replace description (max 4000 chars) |
+| `move(id, boards)` | `Item` | Replace board list |
+| `link(id, key, value)` | `Item` | Attach a free-form link, e.g. `("kanban", "board/t_1")` |
+| `edit_fields(id, **fields)` | `Item` | Set any of `description`, `due`, `remind_at`, `repeat`, `notes`, `url`, `tags`, `parent`; `None` clears |
+| `set_due(id, due)`, `set_remind_at(id, remind_at)`, `set_repeat(id, repeat)`, `set_notes(id, notes)`, `set_url(id, url)`, `set_tags(id, tags)`, `set_parent(id, parent)` | `Item` | Wrappers over `edit_fields` |
+| `delete(*ids)` | `list[Item]` | Archive (no guard for open subtasks) |
+| `restore(*ids)` | `list[Item]` | Archived back to active, same ids |
+| `clear()` | `list[Item]` | Archive every done task |
+| `list(*attrs)` | `list[Item]` | Filters as under [list filters](#list-filters-l) |
+| `find(text)` | `list[Item]` | Case-insensitive substring search |
+| `boards()` | `dict[str, list[Item]]` | Active items grouped by board, default board first |
+| `timeline()` | `dict[str, list[Item]]` | Active items grouped by creation date, newest first |
+| `stats()` | `dict[str, int]` | `done`, `in_progress`, `pending`, `notes`, `percent_done` |
+
+An `Item` carries `id`, `kind`, `description`, `boards`, `priority`,
+`starred`, `status`, `created_at`, `updated_at`, `links`, `archived_at`,
+`due`, `remind_at`, `repeat`, `notes` (max 20000 chars), `url`, `tags`,
+`parent` and `completed_at`. Unknown ids raise `KeyError`; bad values raise
+`ValueError`; corrupt or unsupported store files raise `StoreError`. The API
+takes stored forms only (`2026-12-01`, `2026-12-01T17:00:00+01:00`,
+`weekly`); the CLI is what translates `due:today` style input.
+
+## Apple Reminders sync
+
+`orchpad sync reminders` maps orchpad boards to Apple Reminders lists and
+reconciles them through `osascript -l JavaScript` (JXA, no extra Python
+dependencies). macOS only — the command refuses elsewhere with exit 1.
+
+```sh
+orchpad sync reminders --map work=Reminders             # dry run, prints the plan
+orchpad sync reminders --map work=Reminders --apply     # write
+orchpad sync reminders --save --map work=Reminders      # remember the mapping
+orchpad sync reminders                                  # use saved mappings
+orchpad sync reminders --map work=Reminders --direction to-reminders --apply
+```
+
+| Flag | Meaning |
 | --- | --- |
-| `add_task(desc, boards=None, priority=1, **fields)` | Add a pending task |
-| `add_note(desc, boards=None, **fields)` | Add a note |
-| `check(*ids, force=False)` / `begin(*ids)` | Toggle done / in progress |
-| `star(*ids)` | Toggle starred |
-| `set_priority(id, p)` | Set priority 1, 2 or 3 (tasks only) |
-| `edit(id, desc)` | Replace a description |
-| `move(id, boards)` | Replace an item's boards |
-| `edit_fields(id, **fields)` | Set due/remind_at/repeat/notes/url/tags/parent |
-| `set_due` / `set_remind_at` / `set_repeat` / `set_notes` / `set_url` / `set_tags` / `set_parent` | Field shorthands |
-| `delete(*ids)` / `restore(*ids)` | Archive / unarchive items |
-| `clear()` | Archive all done tasks |
-| `find(text)` | Case-insensitive description search |
-| `list(*attrs)` | Filter by status, kind, star, archive, board, due window or `#tag` |
-| `boards()` / `timeline()` / `stats()` | Read-only views |
-| `link(id, key, value)` | Attach a free-form link |
+| `--map BOARD=LIST` | Map one board to one Reminders list (repeatable) |
+| `--save` | Save the given `--map` entries in `<pad>/sync.json` (needs at least one `--map`) |
+| `--apply` | Write the planned changes (default is a dry run) |
+| `--direction {both,to-reminders,from-reminders}` | Sync direction (default `both`) |
+| `--exclude-list NAME` | Refuse to sync this Reminders list (repeatable) |
+| `--pad-dir DIR` | Use this pad directory |
+| `--json` | Emit the plan as JSON |
 
-Optional `fields` are `due`, `remind_at`, `repeat`, `notes`, `url`, `tags` and
-`parent`. Pads are directories containing `storage.json`, `archive.json` and a
-`.lock` file. Documents are schema version 2; version 1 files are read
-losslessly and upgraded on the first write, and unknown future versions are
-refused. Reads and writes take an `fcntl` lock, and writes are staged in the
-same directory, flushed, `fsync`ed, atomically replaced, then the directory is
-`fsync`ed. Corrupt files raise `orchpad.StoreError` and are never overwritten.
+Safety model:
 
-Design inspired by [taskbook](https://github.com/klaudiosinani/taskbook) (MIT).
+- Only lists named by `--map` or saved in `<pad>/sync.json` are ever read or
+  written; every other list is invisible to the sync.
+- Nothing is written to Reminders without `--apply`; the pairing state file
+  `<pad>/sync-reminders.json` is written only after an apply.
+- Reminders lists are never created or deleted — only reminders inside a
+  mapped list change.
+- A deletion on either side propagates only for a pair recorded by an
+  earlier sync. The first sync can never delete anything.
+- `--exclude-list NAME` and the `ORCHPAD_SYNC_DENY` environment variable
+  (comma-separated list names) refuse the whole run if a mapped list is on
+  the deny list.
 
-## Integrations
+Field mapping:
 
-### Apple Reminders sync
+| orchpad | Apple Reminders |
+| --- | --- |
+| `description` | name (title) |
+| `notes` + `url` | `body` (URL appended as a `URL: ` line, parsed back out) |
+| `due` | `dueDate` |
+| `remind_at` | `remindMeDate` |
+| `priority` 1 / 2 / 3 | `priority` 0 (none) / 5 (medium) / 1 (high); Reminders "low" (9) folds back to 1 |
+| `starred` | `flagged` |
+| `done` | `completed` (`completionDate` is read-only; Reminders stamps it) |
 
-On macOS, mapped boards can sync with Apple Reminders through `osascript`
-(JXA, no extra Python dependencies). It is opt-in and a dry run unless
-`--apply` is given:
+Repeat rules and subtasks stay orchpad-only because JXA does not expose
+them; those items are reported as skipped. One item failing does not stop
+the others, but it makes the run exit 1; re-running `--apply` retries the
+failures.
 
-```sh
-op sync reminders --map work=Orchpad --json       # preview
-op sync reminders --map work=Orchpad --apply      # write
-op sync reminders --map work=Orchpad --save       # remember the mapping
-op sync reminders --map work=Orchpad --direction from-reminders --apply
-```
+## Hermes plugin
 
-Only lists named by `--map` (or saved in `<pad>/sync.json`) are ever read or
-written; other lists are untouched, and reminder lists themselves are never
-created or deleted. `--exclude-list NAME` and the comma-separated
-`ORCHPAD_SYNC_DENY` environment variable refuse a list even if it is mapped.
-`--direction` is `both` (default), `to-reminders` or `from-reminders`.
-
-The field mapping is description/title, notes/body, due/dueDate,
-remind_at/remindMeDate, priority (1/2/3 = none/medium/high),
-starred/flagged, done/completed_at/completed/completionDate, and `url` is
-appended to the reminder body. Repeat rules and subtasks stay orchpad-only
-because JXA does not expose them. Sync state lives in
-`<pad>/sync-reminders.json`; the newer side wins a conflict, and deletions
-propagate only for pairs created by an earlier sync (never on a first sync).
-
-### Hermes plugin
-
-Every Hermes profile keeps its own pad at `<profile home>/orchpad/`. The
-package ships the plugin and a small installer as a separate console script,
-so the main `orchpad` CLI and the core library never import Hermes:
+`orchpad-hermes` installs a bundled Hermes plugin that gives every agent
+profile its own private pad — for the orchestrator's follow-ups, ideas,
+observations and waiting-on items — plus four agent tools.
 
 ```sh
-orchpad-hermes --hermes-home ~/.hermes --profile coder
+orchpad-hermes install --hermes-home ~/.hermes
+orchpad-hermes install --hermes-home ~/.hermes --profile worker
 ```
 
-`--profile` is optional and defaults to the profile at the Hermes home itself;
-`--json` prints the install summary for machine use. Re-running the installer
-is idempotent and only rewrites files whose contents changed.
+| Argument | Meaning |
+| --- | --- |
+| `install` / `audit-shared` | Verb (default `install`) |
+| `--hermes-home DIR` | Required. Hermes root (default profile lives at the root; named profiles at `<root>/profiles/NAME`) |
+| `--profile NAME` | Install for (or audit on behalf of) a named profile |
+| `--json` | Machine-readable result |
 
-Inside a session the plugin resolves the active profile the same way Hermes
-does: a Hermes context-local profile scope first, then `HERMES_HOME`, then
-the default root — honouring the `active_profile` sticky file (`hermes
-profile use`) when the environment names nothing. A named profile that
-cannot be resolved is refused with a clear error; the plugin never falls
-back to the default profile's pad, because that is how two orchestrators
-end up sharing one list.
+`install` copies `plugin.yaml`, `__init__.py` and `tools.py` into
+`<profile home>/plugins/orchpad`, rewriting only files whose contents
+changed; re-running it is idempotent.
 
-Items a named profile wrote into the shared root pad before this was
-enforced can be found read-only:
+The plugin serves the active profile's pad at
+`<profile home>/orchpad`. Resolution follows Hermes' own precedence:
+
+1. a context-local Hermes profile override (inside a Hermes process),
+2. the `HERMES_HOME` environment variable,
+3. the default root `$HOME/.hermes`, with the `active_profile` sticky file
+   (set by `hermes profile use`) applied when it names a profile,
+4. the default root itself.
+
+A named profile whose home cannot be resolved raises a clear error instead
+of falling back to the default profile's pad. That is by design: a pad under
+the Hermes root belongs to the default profile, and silently serving it to a
+named profile is how two orchestrators end up sharing one list.
+
+### Agent tools
+
+All four return a JSON string carrying an `ok` flag.
+
+- `orchpad_add` — `description` (required); optional `kind`
+  (`task`|`note`), `boards`, `priority` (1/2/3), and any of the fields
+  `due`, `remind_at`, `repeat`, `notes`, `url`, `tags`, `parent`.
+- `orchpad_update` — `id` + `action` (required); `action` is one of
+  `check`, `begin`, `star`, `priority`, `edit`, `move`, `delete`,
+  `restore`, `due`, `remind`, `repeat`, `notes`, `url`, `tags`, `parent`.
+  `value` carries the action's argument (a priority number, new text, a
+  board-name list, or the field's new value). `force: true` lets `check`
+  pass a parent with open subtasks. Any of the field names may accompany
+  the action to set extra fields in the same call.
+- `orchpad_list` — `filters` (same grammar as
+  [list filters](#list-filters-l)), `board` (shorthand),
+  `include_archived`. Side effect, by design: before returning, it checks
+  off every open task whose linked kanban card is `done` or `archived`
+  (best effort; a card's status is re-read at most every 5 minutes).
+- `orchpad_promote` — `id` + `board` (kanban board slug) required;
+  optional `assignee`, `title` (default: the item's first line). Runs
+  `hermes kanban --board BOARD create TITLE --body-file - --json
+  [--assignee NAME]` with the item text plus a back-reference to the pad
+  item, records the result as `links["kanban"] = "BOARD/CARD"` and marks
+  the item `in_progress`. Only tasks can be promoted. Promoting an item
+  that already has a `kanban` link overwrites the old link.
+
+To find items a named profile left in the shared root pad before
+per-profile pads were enforced:
 
 ```sh
-orchpad-hermes audit-shared --hermes-home ~/.hermes --profile coder
+orchpad-hermes audit-shared --hermes-home ~/.hermes --profile worker
 ```
 
-It lists the shared-pad items, flags the ones not present in the profile's
-own pad, and prints a dry-run move plan. It never moves or deletes anything.
+It lists the shared-pad items, flags the ones absent from that profile's
+own pad, and prints a dry-run move plan. It never writes, moves or deletes
+store data, and it requires `--profile` (exit 2 without it).
 
-The plugin exposes `orchpad_add`, `orchpad_update`, `orchpad_list` and
-`orchpad_promote`. `orchpad_add` and `orchpad_update` accept the reminder
-fields (`due`, `remind_at`, `repeat`, `notes`, `url`, `tags`, `parent`), and
-`orchpad_list` accepts the same filters as the CLI, including `today`,
-`overdue`, `upcoming`, `scheduled` and `#tag`. The pad is for the
-orchestrator's own follow-ups, ideas, observations and waiting-on items; real
-work for a worker is promoted to a kanban card, which is linked back onto the
-pad item.
+## Limitations
+
+Facts about current behaviour, stated plainly:
+
+- `orchpad show` / `watch` on a nonexistent or misspelled pad path print
+  `Empty pad.` plus the zeroed footer and exit 0; an empty pad is
+  indistinguishable from a wrong path.
+- Writes wait on a blocking `fcntl.flock` with no timeout: if a command on
+  a shared pad appears to hang, another process is holding the lock —
+  Ctrl+C to stop waiting.
+- Unchecking a repeating task leaves the next occurrence that was created
+  when it was checked, so the pad holds two open copies of the task.
+- Deleting a parent task does not guard against its open subtasks (unlike
+  `-c`); the subtasks stay on the pad, each keeping a `parent` id that now
+  points at an archived item.
+- Reminders sync skips repeat rules and subtasks, never creates or deletes
+  Reminders lists, and propagates deletions only for pairs from an earlier
+  sync.
+- The `osascript` call has no timeout: a hung Reminders.app hangs a sync.
+- `orchpad_promote` needs the `hermes` executable on `PATH`, and a kanban
+  call that exceeds 120 seconds is killed as an error.
+- `orchpad-hermes audit-shared` opens the pads it reads, and opening a pad
+  creates its directory and `.lock` file if they do not exist. The audit
+  writes no store data, but it does create empty pad directories.
+- A storage document with an unknown future `version` is refused rather
+  than truncated (exit 2).
+- An agent tool call for an unknown item id can return a bare number as
+  the error string, with no words around it. Run `orchpad_list` to see
+  valid ids; an archived id is absent from that list and needs `restore`
+  first.
+
+## Storage format and layout
+
+One directory is one pad. Default location: `$ORCHPAD_HOME`, else
+`~/.orchpad`; anything else via `--pad-dir`.
+
+| Path | Contents |
+| --- | --- |
+| `storage.json` | Active items |
+| `archive.json` | Archived items |
+| `.lock` | Cross-process `fcntl.flock` lock file |
+| `sync.json` | Saved Reminders mappings (`--save`) |
+| `sync-reminders.json` | Reminders pairing state (written on `--apply`) |
+
+Each document is `{"version": 2, "next_id": N, "items": {"1": {...}}}`,
+keyed by item id. Every read-modify-write runs under the lock; every write
+goes to a temporary file in the same directory, is fsynced, and is moved
+into place with `os.replace`, then the directory is fsynced. A transaction
+that moves an item between the two documents writes the document that
+gained the item first, so a crash mid-move leaves the item in both
+documents, not in neither. Version 1 documents (without the reminders-style
+fields) are read losslessly and rewritten as version 2 on the first write.
+Unknown future versions are refused.
 
 ## Credits
 
-orchpad started as a Python port of [taskbook](https://github.com/klaudiosinani/taskbook)
-by Klaudio Sinani (MIT). See LICENSE.
+- [taskbook](https://github.com/klaudiosinani/taskbook) by Klaudio Sinani
+  (MIT) — the original CLI, flag grammar and board/note model that orchpad
+  ports.
+- The Hermes plugin integrates with the
+  [Hermes](https://hermes-agent.nousresearch.com) agent (per-profile pads,
+  kanban promotion).
+
+MIT licensed.
