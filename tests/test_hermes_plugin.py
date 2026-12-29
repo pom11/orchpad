@@ -283,6 +283,43 @@ def test_update_errors_are_json(handlers):
         assert payload["error"]
 
 
+def test_unknown_item_id_answers_in_full_words(handlers):
+    """A missing id must not reach a worker as the bare number "999"."""
+
+    payload = json.loads(handlers["orchpad_update"]({"id": 999, "action": "check"}))
+    assert payload["ok"] is False
+    error = payload["error"]
+    assert error != "999"
+    assert "no item with id 999" in error
+    assert "orchpad_list" in error
+    assert "restore" in error
+
+
+def test_promote_of_unknown_id_answers_in_full_words(handlers):
+    payload = json.loads(handlers["orchpad_promote"]({"id": 4242, "board": "work"}))
+    assert payload["ok"] is False
+    error = payload["error"]
+    assert error != "4242"
+    assert "no item with id 4242" in error
+
+
+def test_corrupt_pad_reports_in_words_and_stays_untouched(tmp_path):
+    """A damaged pad file is an honest tool error, not a traceback,
+    and reading it must not alter it."""
+
+    tools = plugin_tools.OrchpadTools(tmp_path / "pad")
+    tools.add(description="fine until damaged")
+    damaged = tmp_path / "pad" / "storage.json"
+    damaged.write_text("{ broken", encoding="utf-8")
+    before = damaged.read_bytes()
+    handlers = plugin_tools.build_handlers(tools)
+
+    payload = json.loads(handlers["orchpad_list"]({}))
+    assert payload["ok"] is False
+    assert "corrupt JSON" in payload["error"]
+    assert damaged.read_bytes() == before
+
+
 def test_list_filters_stats_and_archive(tools):
     first = tools.add(description="pending task", boards=["work"])["id"]
     second = tools.add(description="done task", boards=["work"])["id"]

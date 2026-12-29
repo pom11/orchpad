@@ -710,6 +710,24 @@ class OrchpadTools:
         return status
 
 
+def _item_error(exc: KeyError) -> str:
+    """Turn a missing-id KeyError into a full sentence.
+
+    ``pad._resolve`` raises ``KeyError(item_id)`` for an id not on the
+    pad, and ``str()`` of that is the bare number — which reached fleet
+    workers as the ENTIRE error message.  Spell it out, name the remedy.
+    """
+
+    arg = exc.args[0] if exc.args else None
+    if isinstance(arg, int) and not isinstance(arg, bool):
+        return (
+            f"no item with id {arg} on the active pad — run orchpad_list "
+            "for the current ids; an archived id is absent there and needs "
+            "action='restore'"
+        )
+    return str(exc)
+
+
 def build_handlers(tools: OrchpadTools) -> dict[str, Callable[..., str]]:
     """Wrap the tool methods as Hermes handlers returning JSON strings."""
 
@@ -722,13 +740,22 @@ def build_handlers(tools: OrchpadTools) -> dict[str, Callable[..., str]]:
                 {"ok": False, "kanban": exc.kanban, "error": str(exc)},
                 ensure_ascii=False,
             )
+        except KeyError as exc:
+            return json.dumps(
+                {"ok": False, "error": _item_error(exc)}, ensure_ascii=False
+            )
         except (
-            KeyError,
             TypeError,
             ValueError,
             KanbanError,
             PadHomeError,
+            StoreError,
+            OSError,
         ) as exc:
+            # A damaged pad file or an unreadable filesystem is an honest
+            # error payload, not a traceback through the tool wrapper.
+            # The store never rewrites a file it failed to read, so the
+            # pad on disk stays byte-for-byte untouched.
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
     def add(args: Mapping[str, Any], **_: Any) -> str:
