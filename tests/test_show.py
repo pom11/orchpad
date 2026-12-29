@@ -149,6 +149,53 @@ def _fixed_now(monkeypatch):
     monkeypatch.setattr(cli, "_now", lambda: NOW)
 
 
+def test_show_missing_pad_dir_names_it_and_exits_1(tmp_path, capsys):
+    """A wrong explicit path is an error, not an empty pad.
+
+    The defect: a misspelled pad directory printed 'Empty pad.' with
+    exit 0 — indistinguishable from a real empty pad.
+    """
+
+    pad = tmp_path / "nobody" / "orchpad"
+    code = cli.main(["show", str(pad), "--color", "never"])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Empty pad." not in captured.out
+    assert f"no pad directory at {pad}" in captured.err
+    assert not pad.exists()
+
+
+def test_show_existing_empty_pad_dir_is_not_an_error(tmp_path, capsys):
+    pad = tmp_path / "fresh"
+    pad.mkdir()
+    code = cli.main(["show", str(pad), "--color", "never"])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "Empty pad." in captured.out
+    assert not captured.err
+
+
+def test_watch_missing_pad_dir_names_it_and_exits_1(tmp_path, capsys):
+    code = cli.main(["watch", str(tmp_path / "ghost"), "-n", "0.01"])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "no pad directory at" in captured.err
+
+
+def test_first_write_in_a_new_folder_still_works(tmp_path, capsys):
+    """Only READS refuse a missing directory — the first add creates it."""
+
+    pad = tmp_path / "newdecade"
+    code = cli.main(["--pad-dir", str(pad), "-t", "first blood"])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "Added task 1" in captured.out
+    assert (pad / "storage.json").is_file()
+    code = cli.main(["show", str(pad), "--color", "never"])
+    assert code == 0
+    assert "first blood" in capsys.readouterr().out
+
+
 def _show(capsys, *args: str, env: dict[str, str] | None = None) -> tuple[int, str]:
     if env:
         for key, value in env.items():
@@ -202,16 +249,9 @@ def test_show_color_always_keeps_ansi_without_tty(tmp_path, capsys):
     assert ANSI.sub("", out) == EXPECTED_FIXED
 
 
-def test_show_empty_pad_exits_zero_without_creating_it(tmp_path, capsys):
-    pad = tmp_path / "nobody" / "orchpad"
-    code, out = _show(capsys, str(pad), "--color", "never")
-    assert code == 0
-    assert "Empty pad." in out
-    assert "0% of all tasks complete" in out
-    assert not pad.exists()
-
-
 def test_show_empty_default_pad(tmp_path, capsys, monkeypatch):
+    # No explicit path: a brand-new default pad is legitimately empty,
+    # not a wrong path — this stays 'Empty pad.' + exit 0.
     monkeypatch.setenv("ORCHPAD_HOME", str(tmp_path / "home-pad"))
     code, out = _show(capsys, "--color", "never")
     assert code == 0

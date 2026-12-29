@@ -386,6 +386,12 @@ def _resolve_pad_paths(
     pad_args: Sequence[str], all_under: Sequence[str]
 ) -> list[Path]:
     paths = [Path(value).expanduser() for value in pad_args]
+    for path in paths:
+        # An explicit path that is not a directory is a typo to report,
+        # not an empty pad to render: show/watch never create anything,
+        # and the first WRITE in a new folder still creates it (Store).
+        if not path.is_dir():
+            raise UserError(f"no pad directory at {path}")
     for value in all_under:
         paths.extend(_discover_pads(Path(value).expanduser()))
     if not pad_args and not all_under:

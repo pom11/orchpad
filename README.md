@@ -271,9 +271,12 @@ must be positive). It clears the screen and redraws only when
 On systems with a `watch` command you can also use it directly:
 `watch -c orchpad show --color always`.
 
-`show` never creates a pad directory, and a pad directory that does not
-exist (or holds no files) prints `Empty pad.` followed by the zeroed
-footer, and exits 0 — see [Limitations](#limitations).
+`show` never creates a pad directory. A nonexistent or misspelled path
+named on the command line prints `error: no pad directory at DIR` to
+stderr and exits 1; a pad directory that exists but holds no files
+prints `Empty pad.` followed by the zeroed footer, and exits 0. A pad
+never named stays a legitimately empty default: `show` with no path
+prints `Empty pad.` and exits 0.
 
 ## Python API
 
@@ -423,10 +426,15 @@ All four return a JSON string carrying an `ok` flag.
 - `orchpad_promote` — `id` + `board` (kanban board slug) required;
   optional `assignee`, `title` (default: the item's first line). Runs
   `hermes kanban --board BOARD create TITLE --body-file - --json
-  [--assignee NAME]` with the item text plus a back-reference to the pad
-  item, records the result as `links["kanban"] = "BOARD/CARD"` and marks
-  the item `in_progress`. Only tasks can be promoted. Promoting an item
-  that already has a `kanban` link overwrites the old link.
+  --idempotency-key KEY [--assignee NAME]` with the item text plus a
+  back-reference to the pad item, records the result as
+  `links["kanban"] = "BOARD/CARD"` and marks
+  the item `in_progress`. Only tasks can be promoted. An item that
+  already has a `kanban` link returns that card (`already_linked: true`)
+  — a second promote never makes a second one. The card is created with
+  `--idempotency-key` scoped to the pad and item, so retrying a
+  half-finished promote (card created, link-back failed) re-links the
+  same card instead of creating a duplicate.
 
 To find items a named profile left in the shared root pad before
 per-profile pads were enforced:
@@ -443,9 +451,6 @@ store data, and it requires `--profile` (exit 2 without it).
 
 Facts about current behaviour, stated plainly:
 
-- `orchpad show` / `watch` on a nonexistent or misspelled pad path print
-  `Empty pad.` plus the zeroed footer and exit 0; an empty pad is
-  indistinguishable from a wrong path.
 - Writes wait on a blocking `fcntl.flock` with no timeout: if a command on
   a shared pad appears to hang, another process is holding the lock —
   Ctrl+C to stop waiting.
@@ -465,10 +470,6 @@ Facts about current behaviour, stated plainly:
   writes no store data, but it does create empty pad directories.
 - A storage document with an unknown future `version` is refused rather
   than truncated (exit 2).
-- An agent tool call for an unknown item id can return a bare number as
-  the error string, with no words around it. Run `orchpad_list` to see
-  valid ids; an archived id is absent from that list and needs `restore`
-  first.
 
 ## Storage format and layout
 
