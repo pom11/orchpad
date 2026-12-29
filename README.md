@@ -190,7 +190,7 @@ $ op -l today
 
 Item lines read `id. symbol description [p2|p3] [★] [due:…|overdue:…]
 [#tag…]` and, in the flat views (`-l`, `-f`, `-a`, `-i`), a trailing
-`[board|board]` tag. Notes render as `#`; statuses as `☐` (pending), `…`
+`[board·board]` tag. Notes render as `#`; statuses as `☐` (pending), `…`
 (in progress), `✔` (done). Unicode symbols are used when stdout's encoding
 can represent them, otherwise ASCII (`[ ]`, `[~]`, `[x]`).
 
@@ -251,6 +251,9 @@ orchpad show --all-under DIR      # every */orchpad/ directory below DIR
 | `--json` | Emit the whole view as JSON |
 | `--color {auto,always,never}` | Colour override (default `auto`) |
 | `--width N` | Line width, minimum 20 (default: terminal width, else 100) |
+
+A header names a pad by its parent directory, so two pad directories that
+share a parent print identical headers.
 
 Items are grouped by board (default board first), sorted by status
 (`in_progress`, `pending`, `done`, notes), then due date, then priority
@@ -458,6 +461,10 @@ Facts about current behaviour, stated plainly:
   writes no store data, but it does create empty pad directories.
 - A storage document with an unknown future `version` is refused rather
   than truncated (exit 2).
+- An agent tool call for an unknown item id can return a bare number as
+  the error string, with no words around it. Run `orchpad_list` to see
+  valid ids; an archived id is absent from that list and needs `restore`
+  first.
 
 ## Storage format and layout
 
