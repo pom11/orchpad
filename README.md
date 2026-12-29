@@ -117,7 +117,9 @@ error (exit 1). With no action, the board view is printed.
 
 Ids accept spaces or commas (`op -c 1 2`, `op -c 1,2`) and an optional
 leading `@` (`op -c @1`). Ids are unique per pad and never reused, including
-after delete and restore.
+after delete and restore. Commands that also take a value (`-e`, `-m`,
+`--notes`, `--tags`, `--sub`) read the id from the first argument only;
+everything after it is the value, never a second id.
 
 ### Inline tokens
 
@@ -192,7 +194,8 @@ Item lines read `id. symbol description [p2|p3] [★] [due:…|overdue:…]
 [#tag…]` and, in the flat views (`-l`, `-f`, `-a`, `-i`), a trailing
 `[board·board]` tag. Notes render as `#`; statuses as `☐` (pending), `…`
 (in progress), `✔` (done). Unicode symbols are used when stdout's encoding
-can represent them, otherwise ASCII (`[ ]`, `[~]`, `[x]`).
+can represent them, otherwise ASCII (`[ ]`, `[~]`, `[x]`, boards joined
+with `|`).
 
 ANSI colour is enabled only when all of: stdout is a TTY, `NO_COLOR` is not
 set, and `TERM` is not `dumb`. Overdue items are red, done green, in
@@ -269,8 +272,8 @@ On systems with a `watch` command you can also use it directly:
 `watch -c orchpad show --color always`.
 
 `show` never creates a pad directory, and a pad directory that does not
-exist (or holds no files) prints `Empty pad.` and exits 0 — see
-[Limitations](#limitations).
+exist (or holds no files) prints `Empty pad.` followed by the zeroed
+footer, and exits 0 — see [Limitations](#limitations).
 
 ## Python API
 
@@ -441,15 +444,16 @@ store data, and it requires `--profile` (exit 2 without it).
 Facts about current behaviour, stated plainly:
 
 - `orchpad show` / `watch` on a nonexistent or misspelled pad path print
-  `Empty pad.` and exit 0; an empty pad is indistinguishable from a wrong
-  path.
+  `Empty pad.` plus the zeroed footer and exit 0; an empty pad is
+  indistinguishable from a wrong path.
 - Writes wait on a blocking `fcntl.flock` with no timeout: if a command on
   a shared pad appears to hang, another process is holding the lock —
   Ctrl+C to stop waiting.
 - Unchecking a repeating task leaves the next occurrence that was created
   when it was checked, so the pad holds two open copies of the task.
 - Deleting a parent task does not guard against its open subtasks (unlike
-  `-c`); the subtasks stay on the pad, parentless.
+  `-c`); the subtasks stay on the pad, each keeping a `parent` id that now
+  points at an archived item.
 - Reminders sync skips repeat rules and subtasks, never creates or deletes
   Reminders lists, and propagates deletions only for pairs from an earlier
   sync.
