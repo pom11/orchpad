@@ -29,9 +29,15 @@ from typing import Any, Mapping, Protocol, Sequence
 
 from .model import Item, utcnow
 from .pad import Pad
+from .store import file_lock
 
 STATE_FILENAME = "sync-reminders.json"
 MAPS_FILENAME = "sync.json"
+# A sync-scoped lock, distinct from the pad's own ``.lock``: two syncs on
+# the same pad may not interleave their state read-modify-write, but the
+# pad's per-transaction ``.lock`` is taken deeper (inside build/apply), so
+# the sync lock must be a separate file to avoid self-deadlock.
+SYNC_LOCK_FILENAME = "sync.lock"
 STATE_VERSION = 1
 DIRECTIONS = ("both", "to-reminders", "from-reminders")
 DENY_ENV = "ORCHPAD_SYNC_DENY"
@@ -391,6 +397,9 @@ function run(argv) {
 """
 
 
+_OSASCRIPT_TIMEOUT_SECONDS = 120
+
+
 class JxaRemindersBackend:
     """Apple Reminders backend built on ``osascript -l JavaScript`` (JXA)."""
 
@@ -405,8 +414,18 @@ class JxaRemindersBackend:
         ]
         try:
             completed = subprocess.run(
-                command, capture_output=True, text=True, check=False
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_OSASCRIPT_TIMEOUT_SECONDS,
             )
+        except subprocess.TimeoutExpired as exc:
+            raise SyncError(
+                f"osascript timed out after {_OSASCRIPT_TIMEOUT_SECONDS}s: "
+                "Reminders.app may be busy or waiting for an automation "
+                "permission answer"
+            ) from exc
         except OSError as exc:  # pragma: no cover - osascript missing
             raise SyncError(f"could not run osascript: {exc}") from exc
         if completed.returncode != 0:
@@ -1455,11 +1474,18 @@ def run_sync(
     if backend is None:
         backend = _make_backend()
 
-    if save:
-        save_maps(maps_path, provided)
+    with file_lock(pad.path / SYNC_LOCK_FILENAME):
+        # The state read-modify-write must not interleave with an
+        # overlapping sync: losing one run's pairs makes the next sync
+        # re-create duplicate reminders in the user's real Reminders.
+        state = load_state(state_path)
+        plan = build_plan(pad, state, mappings, backend, direction)
 
-    state = load_state(state_path)
-    plan = build_plan(pad, state, mappings, backend, direction)
-    if apply:
-        apply_plan(plan, backend, pad, state, state_path)
+        # Save only maps the backend actually validated; a typo'd map
+        # must not become the default for every future run.
+        if save:
+            save_maps(maps_path, provided)
+
+        if apply:
+            apply_plan(plan, backend, pad, state, state_path)
     return plan.to_dict()

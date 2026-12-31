@@ -106,12 +106,12 @@ error (exit 1). With no action, the board view is printed.
 | `-i`, `--timeline` | Group active items by creation date, newest first |
 | `--stats` | Task counts and percent done |
 | `-a`, `--archive` | List archived items |
-| `-d`, `--delete ID...` | Move items to the archive |
+| `-d`, `--delete ID...` | Move items to the archive; refuses a parent with open subtasks unless `--force` |
 | `-r`, `--restore ID...` | Restore archived items, same ids |
 | `--clear` | Archive every done task |
 | `--where` | Print the pad directory |
 | `--pad-dir DIR` | Use this pad directory (combines with any action) |
-| `--force` | Allow `-c` on a parent with open subtasks |
+| `--force` | Allow `-c` or `-d` on a parent with open subtasks |
 | `--json` | Emit JSON instead of text (any action) |
 | `-v`, `--version` | Print the version |
 
@@ -296,7 +296,7 @@ prints `Empty pad.` and exits 0.
 | `link(id, key, value)` | `Item` | Attach a free-form link, e.g. `("kanban", "board/t_1")` |
 | `edit_fields(id, **fields)` | `Item` | Set any of `description`, `due`, `remind_at`, `repeat`, `notes`, `url`, `tags`, `parent`; `None` clears |
 | `set_due(id, due)`, `set_remind_at(id, remind_at)`, `set_repeat(id, repeat)`, `set_notes(id, notes)`, `set_url(id, url)`, `set_tags(id, tags)`, `set_parent(id, parent)` | `Item` | Wrappers over `edit_fields` |
-| `delete(*ids)` | `list[Item]` | Archive (no guard for open subtasks) |
+| `delete(*ids, force=False)` | `list[Item]` | Archive; refuses a parent with open subtasks unless `force` |
 | `restore(*ids)` | `list[Item]` | Archived back to active, same ids |
 | `clear()` | `list[Item]` | Archive every done task |
 | `list(*attrs)` | `list[Item]` | Filters as under [list filters](#list-filters-l) |
@@ -343,6 +343,14 @@ Safety model:
   written; every other list is invisible to the sync.
 - Nothing is written to Reminders without `--apply`; the pairing state file
   `<pad>/sync-reminders.json` is written only after an apply.
+- One sync at a time per pad: a second sync waits up to 10 s for the first
+  to finish, then answers `error: pad busy: …` (exit 2) rather than
+  interleaving and losing a run's pairs.
+- Every `osascript` call has a 2-minute deadline: a hung Reminders.app or
+  an unanswered automation-permission prompt ends the run with
+  `error: osascript timed out after 120s …` instead of blocking forever.
+- `--save` writes `<pad>/sync.json` only after the backend has accepted the
+  mappings, so a refused mapping never becomes the default for later runs.
 - Reminders lists are never created or deleted — only reminders inside a
   mapped list change.
 - A deletion on either side propagates only for a pair recorded by an
@@ -451,14 +459,11 @@ store data, and it requires `--profile` (exit 2 without it).
 
 Facts about current behaviour, stated plainly:
 
-- Writes wait on a blocking `fcntl.flock` with no timeout: if a command on
-  a shared pad appears to hang, another process is holding the lock —
-  Ctrl+C to stop waiting.
+- Pad lock waits are bounded: a write whose lock is held by another
+  process gives up after 10 seconds with `error: pad busy: …; retry
+  shortly` (exit 2) instead of hanging until you press Ctrl+C.
 - Unchecking a repeating task leaves the next occurrence that was created
   when it was checked, so the pad holds two open copies of the task.
-- Deleting a parent task does not guard against its open subtasks (unlike
-  `-c`); the subtasks stay on the pad, each keeping a `parent` id that now
-  points at an archived item.
 - Reminders sync skips repeat rules and subtasks, never creates or deletes
   Reminders lists, and propagates deletions only for pairs from an earlier
   sync.
@@ -482,6 +487,7 @@ One directory is one pad. Default location: `$ORCHPAD_HOME`, else
 | `archive.json` | Archived items |
 | `.lock` | Cross-process `fcntl.flock` lock file |
 | `sync.json` | Saved Reminders mappings (`--save`) |
+| `sync.lock` | Sync-scoped lock: one sync per pad at a time |
 | `sync-reminders.json` | Reminders pairing state (written on `--apply`) |
 
 Each document is `{"version": 2, "next_id": N, "items": {"1": {...}}}`,

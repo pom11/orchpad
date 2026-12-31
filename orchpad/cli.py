@@ -972,7 +972,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repeat", nargs=2, metavar=("ID", "REPEAT"), help="set a repeat rule (none clears)")
     parser.add_argument("--tags", nargs="+", metavar="ID TAG", help="replace an item's tags")
     parser.add_argument("--sub", nargs="+", metavar="PARENT_ID DESCRIPTION", help="add a subtask")
-    parser.add_argument("--force", action="store_true", help="check a parent task even with open subtasks")
+    parser.add_argument("--force", action="store_true", help="check or delete a parent task even with open subtasks")
     parser.add_argument("--pad-dir", metavar="DIR", help="use this pad directory (default: $ORCHPAD_HOME or ~/.orchpad)")
     parser.add_argument("--where", action="store_true", help="print the pad directory")
     parser.add_argument("-t", "--task", nargs="+", metavar="DESCRIPTION", help="add a task")
@@ -1255,7 +1255,7 @@ def _dispatch(args: argparse.Namespace, out: TextIO) -> int:
         return 0
 
     if action == "delete":
-        items = pad.delete(*_parse_ids(args.delete))
+        items = pad.delete(*_parse_ids(args.delete), force=args.force)
         if args.json:
             _write_json(out, {"items": _item_dicts(items)})
         else:

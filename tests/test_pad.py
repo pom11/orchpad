@@ -162,6 +162,31 @@ def test_delete_and_restore_round_trip(pad):
     assert pad.list()[0].to_dict() == restored[0].to_dict()
 
 
+def test_delete_refuses_open_parent_and_force_overrides(pad):
+    """B6: deleting a parent used to be unguarded while checking it is
+    guarded — children silently kept a parent id pointing at an archived
+    item."""
+
+    parent = pad.add_task("parent")
+    child = pad.add_task("child", parent=parent.id)
+
+    with pytest.raises(ValueError, match="open subtasks"):
+        pad.delete(parent.id)
+    assert [entry.id for entry in pad.list()] == [parent.id, child.id]
+
+    pad.check(child.id)  # a closed subtask no longer holds the parent
+    assert [entry.id for entry in pad.delete(parent.id)] == [parent.id]
+
+    parent2 = pad.add_task("parent2")
+    child2 = pad.add_task("child2", parent=parent2.id)
+    assert [entry.id for entry in pad.delete(parent2.id, force=True)] == [
+        parent2.id
+    ]
+    assert {entry.id for entry in pad.list() if entry.status == "pending"} == {
+        child2.id
+    }
+
+
 def test_delete_unknown_and_restore_unknown(pad):
     pad.add_task("one")
     with pytest.raises(KeyError) as excinfo:
