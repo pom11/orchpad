@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import time
 
 import pytest
 
@@ -180,3 +182,36 @@ def test_crash_mid_restore_keeps_the_item_somewhere(tmp_path, monkeypatch):
         pass
     monkeypatch.undo()
     assert _present(tmp_path, item.id)
+
+
+def test_pad_lock_times_out_when_held(tmp_path):
+    """B5: a stalled lock-holder must not freeze every other pad user.
+
+    ``lock`` used to be an untimed blocking ``flock``; one process stuck
+    holding it hung every other pad user silently.  It must instead give up
+    after a bounded wait with a retriable error.
+    """
+
+    store = Store(tmp_path / "pad")
+    store.path.mkdir(parents=True, exist_ok=True)
+    # A separate fd into the same file is a separate flock owner, even
+    # within one process — it reproduces a foreign holder exactly.
+    holder_fd = os.open(store.lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(holder_fd, fcntl.LOCK_EX)
+    try:
+        with pytest.raises(StoreError, match="pad busy"):
+            with store.lock(timeout=0.05):
+                pass
+    finally:
+        fcntl.flock(holder_fd, fcntl.LOCK_UN)
+        os.close(holder_fd)
+
+
+def test_pad_lock_default_timeout_does_not_block_forever(tmp_path):
+    """B5: a fresh store with a free lock must acquire quickly, not hang."""
+
+    store = Store(tmp_path / "pad")
+    started = time.monotonic()
+    with store.lock():
+        pass
+    assert time.monotonic() - started < 2.0

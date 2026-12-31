@@ -451,9 +451,9 @@ store data, and it requires `--profile` (exit 2 without it).
 
 Facts about current behaviour, stated plainly:
 
-- Writes wait on a blocking `fcntl.flock` with no timeout: if a command on
-  a shared pad appears to hang, another process is holding the lock —
-  Ctrl+C to stop waiting.
+- Pad lock waits are bounded: a write whose lock is held by another
+  process gives up after 10 seconds with `error: pad busy: …; retry
+  shortly` (exit 2) instead of hanging until you press Ctrl+C.
 - Unchecking a repeating task leaves the next occurrence that was created
   when it was checked, so the pad holds two open copies of the task.
 - Deleting a parent task does not guard against its open subtasks (unlike

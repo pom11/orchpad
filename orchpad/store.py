@@ -20,6 +20,7 @@ import fcntl
 import json
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -32,6 +33,12 @@ SUPPORTED_VERSIONS = frozenset({1, SCHEMA_VERSION})
 
 class StoreError(Exception):
     """Raised when a pad file is corrupt or has an unsupported schema."""
+
+
+# Pad lock waits are bounded so a stalled lock-holder cannot freeze every
+# other pad user indefinitely.
+LOCK_TIMEOUT_SECONDS = 10.0
+LOCK_RETRY_INTERVAL_SECONDS = 0.05
 
 
 def _empty_document() -> dict[str, Any]:
@@ -129,18 +136,42 @@ class Store:
         self.lock_path = self.path / ".lock"
 
     @contextmanager
-    def lock(self, *, exclusive: bool = True) -> Iterator[None]:
-        """Hold the cross-process pad lock."""
+    def lock(
+        self, *, exclusive: bool = True, timeout: float = LOCK_TIMEOUT_SECONDS
+    ) -> Iterator[None]:
+        """Hold the cross-process pad lock, giving up after ``timeout``.
+
+        A stalled lock-holder no longer freezes every other pad user: a
+        contender waits at most ``timeout`` seconds, then gets a retriable
+        ``StoreError`` naming the busy pad.
+        """
 
         self.path.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        acquired = False
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            deadline = time.monotonic() + max(timeout, 0.0)
+            while True:
+                try:
+                    fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                    acquired = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise StoreError(
+                            f"pad busy: {self.path} is held by another "
+                            f"process (waited {timeout:g}s); retry shortly"
+                        ) from None
+                    time.sleep(LOCK_RETRY_INTERVAL_SECONDS)
             yield
         finally:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            finally:
+            if acquired:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+            else:
                 os.close(fd)
 
     def _read(self, path: Path) -> dict[str, Any]:
