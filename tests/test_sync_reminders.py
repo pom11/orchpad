@@ -17,6 +17,7 @@ from orchpad.pad import Pad
 from orchpad.sync_reminders import (
     MAPS_FILENAME,
     STATE_FILENAME,
+    SYNC_LOCK_FILENAME,
     Reminder,
     SyncError,
     decode_body,
@@ -952,3 +953,72 @@ def test_cli_exits_one_when_an_item_fails(tmp_path, monkeypatch, capsys):
     assert "1 of 2 actions applied; 1 failed" in out
     assert backend.titles("Orchpad") == ["good task"]
     assert len(state_pairs(local)) == 1
+
+
+# B7 — sync state was read-modify-written with no lock, and --save wrote the
+# map file before the backend ever validated it.
+
+
+def test_save_does_not_persist_maps_when_the_backend_refuses_them(tmp_path):
+    pad = Pad(tmp_path / "pad")
+    pad.add_task("Task", ["Work"])
+    backend = FakeBackend()  # knows no list named "Nowhere"
+    maps_path = tmp_path / "maps.json"
+    with pytest.raises(SyncError):
+        run_sync(
+            pad,
+            ["Work=Nowhere"],
+            save=True,
+            backend=backend,
+            state_path=tmp_path / "state.json",
+            maps_path=maps_path,
+        )
+    assert not maps_path.exists()
+
+
+def test_save_persists_maps_the_backend_accepted(tmp_path):
+    pad = Pad(tmp_path / "pad")
+    pad.add_task("Task", ["Work"])
+    maps_path = tmp_path / "maps.json"
+    sync(
+        pad,
+        FakeBackend({"Orchpad": []}),
+        maps=("Work=Orchpad",),
+        save=True,
+        maps_path=maps_path,
+    )
+    assert json.loads(maps_path.read_text(encoding="utf-8"))["maps"] == {
+        "Work": "Orchpad"
+    }
+
+
+def test_run_sync_holds_the_sync_lock_through_the_backend(tmp_path):
+    """B7: two overlapping syncs used to interleave their state
+    read-modify-write, losing one run's pairs so the next sync re-created
+    duplicate reminders.  The whole plan+apply must sit under a lock."""
+
+    import fcntl
+    import os
+
+    pad = Pad(tmp_path / "pad")
+    pad.add_task("Task", ["Work"])
+    probe = {}
+
+    class ProbingBackend(FakeBackend):
+        def fetch(self, list_name):
+            fd = os.open(
+                pad.path / SYNC_LOCK_FILENAME, os.O_RDWR | os.O_CREAT, 0o644
+            )
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                probe["held"] = True
+            else:
+                probe["held"] = False
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+            return super().fetch(list_name)
+
+    sync(pad, ProbingBackend({"Orchpad": []}))
+    assert probe and probe["held"] is True

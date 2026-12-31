@@ -126,6 +126,49 @@ class Transaction:
             raise ValueError(f"unknown document {document!r}")
 
 
+@contextmanager
+def file_lock(
+    lock_path: str | os.PathLike[str],
+    *,
+    exclusive: bool = True,
+    timeout: float = LOCK_TIMEOUT_SECONDS,
+) -> Iterator[None]:
+    """Hold a cross-process advisory flock, giving up after ``timeout``.
+
+    A contender waits at most ``timeout`` seconds, then gets a retriable
+    :class:`StoreError` naming the busy lock file.
+    """
+
+    path = Path(lock_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    acquired = False
+    try:
+        deadline = time.monotonic() + max(timeout, 0.0)
+        while True:
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise StoreError(
+                        f"pad busy: {path} is held by another process "
+                        f"(waited {timeout:g}s); retry shortly"
+                    ) from None
+                time.sleep(LOCK_RETRY_INTERVAL_SECONDS)
+        yield
+    finally:
+        if acquired:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+        else:
+            os.close(fd)
+
+
 class Store:
     """A pad directory with atomic, lock-protected JSON documents."""
 
@@ -147,32 +190,10 @@ class Store:
         """
 
         self.path.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o644)
-        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        acquired = False
-        try:
-            deadline = time.monotonic() + max(timeout, 0.0)
-            while True:
-                try:
-                    fcntl.flock(fd, mode | fcntl.LOCK_NB)
-                    acquired = True
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise StoreError(
-                            f"pad busy: {self.path} is held by another "
-                            f"process (waited {timeout:g}s); retry shortly"
-                        ) from None
-                    time.sleep(LOCK_RETRY_INTERVAL_SECONDS)
+        with file_lock(
+            self.lock_path, exclusive=exclusive, timeout=timeout
+        ):
             yield
-        finally:
-            if acquired:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                finally:
-                    os.close(fd)
-            else:
-                os.close(fd)
 
     def _read(self, path: Path) -> dict[str, Any]:
         try:

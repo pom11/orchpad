@@ -343,6 +343,11 @@ Safety model:
   written; every other list is invisible to the sync.
 - Nothing is written to Reminders without `--apply`; the pairing state file
   `<pad>/sync-reminders.json` is written only after an apply.
+- One sync at a time per pad: a second sync waits up to 10 s for the first
+  to finish, then answers `error: pad busy: …` (exit 2) rather than
+  interleaving and losing a run's pairs.
+- `--save` writes `<pad>/sync.json` only after the backend has accepted the
+  mappings, so a refused mapping never becomes the default for later runs.
 - Reminders lists are never created or deleted — only reminders inside a
   mapped list change.
 - A deletion on either side propagates only for a pair recorded by an
@@ -482,6 +487,7 @@ One directory is one pad. Default location: `$ORCHPAD_HOME`, else
 | `archive.json` | Archived items |
 | `.lock` | Cross-process `fcntl.flock` lock file |
 | `sync.json` | Saved Reminders mappings (`--save`) |
+| `sync.lock` | Sync-scoped lock: one sync per pad at a time |
 | `sync-reminders.json` | Reminders pairing state (written on `--apply`) |
 
 Each document is `{"version": 2, "next_id": N, "items": {"1": {...}}}`,
