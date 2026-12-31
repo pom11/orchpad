@@ -346,6 +346,9 @@ Safety model:
 - One sync at a time per pad: a second sync waits up to 10 s for the first
   to finish, then answers `error: pad busy: …` (exit 2) rather than
   interleaving and losing a run's pairs.
+- Every `osascript` call has a 2-minute deadline: a hung Reminders.app or
+  an unanswered automation-permission prompt ends the run with
+  `error: osascript timed out after 120s …` instead of blocking forever.
 - `--save` writes `<pad>/sync.json` only after the backend has accepted the
   mappings, so a refused mapping never becomes the default for later runs.
 - Reminders lists are never created or deleted — only reminders inside a

@@ -397,6 +397,9 @@ function run(argv) {
 """
 
 
+_OSASCRIPT_TIMEOUT_SECONDS = 120
+
+
 class JxaRemindersBackend:
     """Apple Reminders backend built on ``osascript -l JavaScript`` (JXA)."""
 
@@ -411,8 +414,18 @@ class JxaRemindersBackend:
         ]
         try:
             completed = subprocess.run(
-                command, capture_output=True, text=True, check=False
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_OSASCRIPT_TIMEOUT_SECONDS,
             )
+        except subprocess.TimeoutExpired as exc:
+            raise SyncError(
+                f"osascript timed out after {_OSASCRIPT_TIMEOUT_SECONDS}s: "
+                "Reminders.app may be busy or waiting for an automation "
+                "permission answer"
+            ) from exc
         except OSError as exc:  # pragma: no cover - osascript missing
             raise SyncError(f"could not run osascript: {exc}") from exc
         if completed.returncode != 0:

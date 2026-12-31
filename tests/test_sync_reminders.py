@@ -7,6 +7,7 @@ never invoked: no test runs ``osascript`` or reads the operator's lists.
 from __future__ import annotations
 
 import json
+import subprocess
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -763,6 +764,23 @@ def test_jxa_backend_uses_osascript_javascript(monkeypatch):
     assert json.loads(calls[0][-1]) == {"op": "fetch", "list": "Orchpad"}
     assert reminders[0].title == "remote"
     assert reminders[0].id == "x-apple-reminder://1"
+
+
+def test_jxa_backend_passes_a_timeout_and_reports_a_hang(monkeypatch):
+    """B4: a hung Reminders.app or an unanswered permission prompt used to
+    block ``sync --apply`` forever — one osascript call with no deadline."""
+
+    seen = {}
+
+    def hung_run(command, **kwargs):
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(sync_reminders.subprocess, "run", hung_run)
+    backend = sync_reminders.JxaRemindersBackend()
+    with pytest.raises(SyncError, match="timed out"):
+        backend.fetch("Orchpad")
+    assert seen["timeout"] > 0
 
 
 # ---------------------------------------------------------------------------
