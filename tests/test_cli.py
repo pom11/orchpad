@@ -567,6 +567,23 @@ def test_subtask_flag_and_force_check(env):
     assert json.loads(forced.stdout)["items"][0]["status"] == "done"
 
 
+def test_delete_flag_refuses_open_parent_without_force(env):
+    """B6: scripted `-d 1` on a parent must not silently orphan open children."""
+
+    add_task(env, "parent")
+    run(env, "--sub", "1", "child", "--json")
+
+    refused = run(env, "-d", "1")
+    assert refused.returncode == 1
+    assert "open subtasks" in refused.stderr
+    assert len(json.loads(run(env, "-l", "--json").stdout)["items"]) == 2
+
+    forced = run(env, "-d", "1", "--force", "--json")
+    assert forced.returncode == 0, forced.stderr
+    ids = [item["id"] for item in json.loads(run(env, "-l", "--json").stdout)["items"]]
+    assert ids == [2]
+
+
 def test_subtask_inherits_parent_boards_and_renders_nested(env):
     parent = add_task_json(env, "parent alpha", "@hscc")
     subtask = run(

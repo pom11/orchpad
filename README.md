@@ -106,12 +106,12 @@ error (exit 1). With no action, the board view is printed.
 | `-i`, `--timeline` | Group active items by creation date, newest first |
 | `--stats` | Task counts and percent done |
 | `-a`, `--archive` | List archived items |
-| `-d`, `--delete ID...` | Move items to the archive |
+| `-d`, `--delete ID...` | Move items to the archive; refuses a parent with open subtasks unless `--force` |
 | `-r`, `--restore ID...` | Restore archived items, same ids |
 | `--clear` | Archive every done task |
 | `--where` | Print the pad directory |
 | `--pad-dir DIR` | Use this pad directory (combines with any action) |
-| `--force` | Allow `-c` on a parent with open subtasks |
+| `--force` | Allow `-c` or `-d` on a parent with open subtasks |
 | `--json` | Emit JSON instead of text (any action) |
 | `-v`, `--version` | Print the version |
 
@@ -296,7 +296,7 @@ prints `Empty pad.` and exits 0.
 | `link(id, key, value)` | `Item` | Attach a free-form link, e.g. `("kanban", "board/t_1")` |
 | `edit_fields(id, **fields)` | `Item` | Set any of `description`, `due`, `remind_at`, `repeat`, `notes`, `url`, `tags`, `parent`; `None` clears |
 | `set_due(id, due)`, `set_remind_at(id, remind_at)`, `set_repeat(id, repeat)`, `set_notes(id, notes)`, `set_url(id, url)`, `set_tags(id, tags)`, `set_parent(id, parent)` | `Item` | Wrappers over `edit_fields` |
-| `delete(*ids)` | `list[Item]` | Archive (no guard for open subtasks) |
+| `delete(*ids, force=False)` | `list[Item]` | Archive; refuses a parent with open subtasks unless `force` |
 | `restore(*ids)` | `list[Item]` | Archived back to active, same ids |
 | `clear()` | `list[Item]` | Archive every done task |
 | `list(*attrs)` | `list[Item]` | Filters as under [list filters](#list-filters-l) |
@@ -464,9 +464,6 @@ Facts about current behaviour, stated plainly:
   shortly` (exit 2) instead of hanging until you press Ctrl+C.
 - Unchecking a repeating task leaves the next occurrence that was created
   when it was checked, so the pad holds two open copies of the task.
-- Deleting a parent task does not guard against its open subtasks (unlike
-  `-c`); the subtasks stay on the pad, each keeping a `parent` id that now
-  points at an archived item.
 - Reminders sync skips repeat rules and subtasks, never creates or deletes
   Reminders lists, and propagates deletions only for pairs from an earlier
   sync.

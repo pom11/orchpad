@@ -511,11 +511,29 @@ class Pad:
 
     # -- archive ----------------------------------------------------------
 
-    def delete(self, *ids: int) -> list[Item]:
-        """Move items to the archive."""
+    def delete(self, *ids: int, force: bool = False) -> list[Item]:
+        """Move items to the archive.
+
+        A parent with open subtasks needs ``force=True``, the same guard
+        :meth:`check` applies — otherwise the children would silently keep
+        a ``parent`` id pointing at an archived item.
+        """
 
         with self.store.transaction() as transaction:
-            items = self._resolve(self._load_active(transaction), ids)
+            all_items = self._load_active(transaction)
+            items = self._resolve(all_items, ids)
+            for item in items:
+                open_subtasks = [
+                    child
+                    for child in all_items.values()
+                    if child.parent == item.id and child.status != "done"
+                ]
+                if open_subtasks and not force:
+                    raise ValueError(
+                        f"item {item.id} has open subtasks "
+                        f"({', '.join(str(child.id) for child in open_subtasks)}); "
+                        "use --force to delete it anyway"
+                    )
             self._archive_all(transaction, items, utcnow())
         return items
 
