@@ -684,3 +684,45 @@ def test_cli_help_lists_reminder_flags(env):
     assert result.returncode == 0
     for flag in ("--due", "--notes", "--url", "--sub", "--force"):
         assert flag in result.stdout
+
+
+def test_check_begin_star_name_their_direction(env):
+    """The three toggle verbs print different lines (A3-4).
+
+    The defect: ``Updated N item(s).`` was printed whether a task was
+    checked or re-opened, so a worker scripted on CLI output could not
+    tell the directions apart.
+    """
+
+    add_task(env, "one")
+    add_task(env, "two")
+    assert run(env, "--check", "1").stdout == "Checked 1 item.\n"
+    assert run(env, "--check", "1").stdout == "Reopened 1 item.\n"
+    assert run(env, "--check", "1").stdout == "Checked 1 item.\n"
+    # Mixed batch: 1 was done (reopens), 2 was pending (gets checked).
+    assert run(env, "--check", "1", "2").stdout == "Checked 1, reopened 1.\n"
+    assert run(env, "--begin", "2").stdout == "Started 1 item.\n"
+    assert run(env, "--begin", "2").stdout == "Stopped 1 item.\n"
+    assert run(env, "--star", "2").stdout == "Starred 1 item.\n"
+    assert run(env, "--star", "2").stdout == "Unstarred 1 item.\n"
+    # --json is untouched: full items, no prose.
+    payload = json.loads(run(env, "--check", "1", "--json").stdout)
+    assert payload["items"][0]["status"] in ("done", "pending")
+
+
+def test_check_of_repeating_task_names_the_fresh_occurrence(env):
+    """The appended occurrence is announced, not counted as a check."""
+
+    add_task(env, "daily")
+    due = run(env, "--due", "1", "2026-12-01")
+    assert due.returncode == 0, due.stderr
+    started = run(env, "--repeat", "1", "1d")
+    assert started.returncode == 0, started.stderr
+    assert run(env, "--check", "1").stdout == (
+        "Checked 1 item. Next occurrence: 2.\n"
+    )
+    # Un-check: the fresh copy is taken back, so nothing extra is shown.
+    assert run(env, "--check", "1").stdout == "Reopened 1 item.\n"
+    assert run(env, "--check", "1").stdout == (
+        "Checked 1 item. Next occurrence: 3.\n"
+    )
