@@ -120,3 +120,54 @@ def test_format_when_drops_midnight_time():
     assert dates.format_when("2026-12-01T17:30:00+01:00") == (
         "2026-12-01 17:30"
     )
+
+
+# C7 — the date edges had zero tests (no zoneinfo file in tests/).
+
+
+@pytest.mark.parametrize(
+    ("value", "repeat", "now_", "expected"),
+    [
+        # Month-end clamp: day 31 lands on the last day of the next month.
+        ("2026-01-31", "monthly", "2026-02-01", "2026-02-28"),
+        ("2026-05-31", "monthly", "2026-06-01", "2026-06-30"),
+        ("2028-01-31", "monthly", "2028-02-01", "2028-02-29"),  # leap
+        ("2024-02-29", "yearly", "2025-01-01", "2025-02-28"),  # no Feb 29
+        # Leap-day crossing.
+        ("2028-02-28", "daily", "2028-02-28T12:00", "2028-02-29"),
+        ("2028-02-29", "weekly", "2028-03-01", "2028-03-07"),
+        # Year crossing.
+        ("2026-12-31", "weekly", "2027-01-01", "2027-01-07"),
+        # A long-late repeat still lands strictly after the clock.
+        ("2026-12-01", "daily", "2026-12-10", "2026-12-11"),
+        ("2026-01-31", "monthly", "2026-06-15", "2026-06-28"),
+    ],
+)
+def test_advance_month_end_leap_and_late_dates(value, repeat, now_, expected):
+    moment = datetime.fromisoformat(now_).replace(tzinfo=timezone.utc)
+    assert dates.advance(value, repeat, now_=moment) == expected
+
+
+def test_daily_advance_holds_absolute_time_across_a_dst_sunday():
+    """Stored reminders carry a fixed UTC offset (the storage format), so
+    a daily step advances exactly 24 hours of real time across a DST
+    Sunday — the invariant a synced reminder depends on. The wall-clock
+    shift that follows is the documented cost of a fixed-offset store.
+    """
+
+    zoneinfo = pytest.importorskip("zoneinfo")
+    from datetime import datetime as dt
+    from zoneinfo import ZoneInfo
+
+    berlin = ZoneInfo("Europe/Berlin")
+    # 2026-03-29 is the EU spring-forward Sunday (02:00 -> 03:00).
+    stored = dt(2026, 3, 28, 9, 0, tzinfo=berlin).isoformat()
+    now_ = dt(2026, 3, 29, 0, 30, tzinfo=berlin)
+
+    advanced = dates.advance(stored, "daily", now_=now_)
+
+    before = dt.fromisoformat(stored).astimezone(timezone.utc)
+    after = dt.fromisoformat(advanced).astimezone(timezone.utc)
+    assert after - before == timedelta(days=1)
+    # Still strictly after the clock, in absolute time.
+    assert after > now_.astimezone(timezone.utc)

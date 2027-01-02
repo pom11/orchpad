@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -979,3 +980,148 @@ def test_unknown_verb_refuses_with_the_allowed_list(handlers):
         assert "allowed actions:" in error
         for allowed in plugin_tools.ACTION_VERBS:
             assert allowed in error, f"{allowed} missing from the refusal"
+
+
+def test_update_refuses_the_same_field_given_twice(tools, handlers):
+    """Action + top-level field for one field: no silent last-write-wins.
+
+    The defect: ``orchpad_update(id, action="due", value=..., due=...)``
+    wrote the field twice in two transactions and the LAST one won with
+    no signal — a value the caller led with vanished.
+    """
+
+    task = tools.add(description="write once", due="2026-12-01")["id"]
+
+    payload = json.loads(
+        handlers["orchpad_update"](
+            {
+                "id": task,
+                "action": "due",
+                "value": "2026-12-05",
+                "due": "2026-12-20",
+            }
+        )
+    )
+    assert payload["ok"] is False
+    assert "due" in payload["error"] and "twice" in payload["error"]
+
+    # The remind action writes remind_at — the clash names the real field.
+    payload = json.loads(
+        handlers["orchpad_update"](
+            {
+                "id": task,
+                "action": "remind",
+                "value": "today 09:00",
+                "remind_at": "2026-12-31T07:00:00+00:00",
+            }
+        )
+    )
+    assert payload["ok"] is False
+    assert "remind_at" in payload["error"]
+
+    # Nothing was written: the due from add() still stands.
+    assert tools.list()["items"][0]["due"] == "2026-12-01"
+
+    # A non-clashing field still rides along with an action.
+    payload = json.loads(
+        handlers["orchpad_update"](
+            {"id": task, "action": "begin", "notes": "moving"}
+        )
+    )
+    assert payload["ok"] is True
+    assert payload["item"]["status"] == "in_progress"
+    assert payload["item"]["notes"] == "moving"
+
+
+def test_list_shows_the_linked_card_state(tmp_path):
+    """The card state sits next to the link it was fetched for (A3-7).
+
+    The defect: ``orchpad_list`` auto-checked against the kanban card and
+    then THREW the state away — the payload carried the link, never the
+    card status, so a worker could not see the state beside the link.
+    """
+
+    runner = StubRunner(create={"id": "t_9", "status": "ready"}, status="ready")
+    tools = plugin_tools.OrchpadTools(tmp_path / "pad", runner=runner)
+    plain = tools.add(description="no card")["id"]
+    task = tools.add(description="promoted work")["id"]
+    tools.promote(task, "work")
+
+    items = {item["id"]: item for item in tools.list()["items"]}
+    assert items[task]["links"]["kanban"] == "work/t_9"
+    assert items[task]["kanban_status"] == "ready"
+    assert "kanban_status" not in items[plain]
+
+    # A failed read is None — no state, not a false "no card".
+    tools._status_cache.clear()
+    runner.fail = True
+    items = {item["id"]: item for item in tools.list()["items"]}
+    assert items[task]["kanban_status"] is None
+
+    # An archived card is shown next to the link (and auto-checks).
+    runner.fail = False
+    runner.status = "archived"
+    tools._status_cache.clear()
+    items = {item["id"]: item for item in tools.list()["items"]}
+    assert items[task]["kanban_status"] == "archived"
+
+
+def _docstrings(package_dir):
+    import ast
+
+    for path in sorted(package_dir.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(
+                node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+            ):
+                doc = ast.get_docstring(node)
+                if doc:
+                    yield path.name, doc
+
+
+def test_plugin_docs_only_name_real_commands():
+    """F1: docs may not advertise a command that does not exist.
+
+    The defect: this package's own docstring told readers to install
+    with ``orchpad install-hermes-plugin`` — a verb the main CLI never
+    had (typing it is an unrecognized-arguments error). The main CLI
+    takes only flags, so any hyphenated ``orchpad <verb>`` is a phantom;
+    the only hyphenated name allowed is a real console script.
+    """
+
+    from pathlib import Path
+
+    import orchpad
+
+    root = Path(orchpad.__file__).resolve().parent.parent
+    text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    section = text.split("[project.scripts]", 1)[1].split("[", 1)[0]
+    scripts = set(re.findall(r'(?m)^([a-z][a-z0-9-]*)\s*=', section))
+    assert "orchpad-hermes" in scripts
+
+    for name, doc in _docstrings(Path(plugin_tools.__file__).parent):
+        for verb in re.findall(r"orchpad ([a-z]+(?:-[a-z0-9-]+)+)", doc):
+            raise AssertionError(f"{name} advertises phantom verb: orchpad {verb}")
+        for suffix in re.findall(r"orchpad-([a-z][a-z0-9-]*)", doc):
+            assert f"orchpad-{suffix}" in scripts, (
+                f"{name} names a non-installed command: orchpad-{suffix}"
+            )
+
+
+def test_handler_with_missing_required_arg_answers_in_words(handlers):
+    """C5: a call missing `id`/`action` is an honest error payload.
+
+    The schema is advisory — a handler called with an absent required
+    key must answer with ok=False prose, not raise KeyError through the
+    tool wrapper.
+    """
+
+    for args in ({}, {"id": 1}, {"action": "check"}):
+        payload = json.loads(handlers["orchpad_update"](args))
+        assert payload["ok"] is False
+        assert isinstance(payload["error"], str) and payload["error"]
+    for args in ({}, {"kind": "task"}):
+        payload = json.loads(handlers["orchpad_add"](args))
+        assert payload["ok"] is False
+        assert isinstance(payload["error"], str) and payload["error"]

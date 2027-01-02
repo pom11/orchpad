@@ -7,8 +7,10 @@ flag syntax, plus reminders-style fields (due, remind, repeat, notes, URL,
 tags, subtasks), a concurrency-safe atomic store, `--json` everywhere,
 multi-pad views, an Apple Reminders sync, and a Hermes agent plugin.
 
-Status: early development (0.3.x). The CLI surface and storage format may
-still change between minor releases.
+Status: early development. The CLI surface and storage format may
+still change between minor releases. The shipped version is the one in
+``pyproject.toml`` — print it with ``orchpad --version``; this page never
+restates it, so it cannot disagree.
 
 ## Install
 
@@ -44,7 +46,7 @@ Added note 2: remember to tag the release
 $ op -t 'demo @work'
 Added task 3: demo
 $ op -c 1
-Updated 1 item.
+Checked 1 item.
 $ op
 work
     3. ☐ demo
@@ -162,7 +164,9 @@ a date-only reminder value lands at 09:00 local time.
 `none`, `daily`, `weekdays`, `weekly`, `monthly`, `yearly`, `every N days`,
 `every N weeks` (singular `day`/`week` accepted), plus the shorthands `2d`
 and `3w`. Checking a repeating task keeps the done item and appends a fresh
-pending occurrence with `due` and `remind` advanced past now.
+pending occurrence with `due` and `remind` advanced past now. Un-checking
+takes that fresh copy back, provided nothing touched it: an occurrence you
+completed or renamed is real work and stays.
 
 ### List filters (`-l`)
 
@@ -191,11 +195,18 @@ $ op -l today
 ### Output, colour, exit codes
 
 Item lines read `id. symbol description [p2|p3] [★] [due:…|overdue:…]
-[#tag…]` and, in the flat views (`-l`, `-f`, `-a`, `-i`), a trailing
+[remind:…] [repeat:…] [link:…] [notes] [#tag…]` and, in the flat views
+(`-l`, `-f`, `-a`, `-i`), a trailing
 `[board·board]` tag. Notes render as `#`; statuses as `☐` (pending), `…`
 (in progress), `✔` (done). Unicode symbols are used when stdout's encoding
 can represent them, otherwise ASCII (`[ ]`, `[~]`, `[x]`, boards joined
 with `|`).
+
+Toggle verbs print which direction happened: `-c` answers `Checked N
+item(s).` or `Reopened N item(s).` (a mixed batch: `Checked 1, reopened
+1.`), `--begin` says `Started`/`Stopped`, `--star` says
+`Starred`/`Unstarred`; a repeating check adds its fresh copy as
+`Next occurrence: ID.`
 
 ANSI colour is enabled only when all of: stdout is a TTY, `NO_COLOR` is not
 set, and `TERM` is not `dumb`. Overdue items are red, done green, in
@@ -425,12 +436,16 @@ All four return a JSON string carrying an `ok` flag.
   `value` carries the action's argument (a priority number, new text, a
   board-name list, or the field's new value). `force: true` lets `check`
   pass a parent with open subtasks. Any of the field names may accompany
-  the action to set extra fields in the same call.
+  the action to set extra fields in the same call — except the one the
+  action itself writes: `action: "due"` plus a top-level `due` is refused
+  as `due given twice` instead of letting the last write win silently.
 - `orchpad_list` — `filters` (same grammar as
   [list filters](#list-filters-l)), `board` (shorthand),
   `include_archived`. Side effect, by design: before returning, it checks
   off every open task whose linked kanban card is `done` or `archived`
   (best effort; a card's status is re-read at most every 5 minutes).
+  Items carrying a kanban link also report that read as
+  `kanban_status` (`null` when it could not be read).
 - `orchpad_promote` — `id` + `board` (kanban board slug) required;
   optional `assignee`, `title` (default: the item's first line). Runs
   `hermes kanban --board BOARD create TITLE --body-file - --json
@@ -462,12 +477,12 @@ Facts about current behaviour, stated plainly:
 - Pad lock waits are bounded: a write whose lock is held by another
   process gives up after 10 seconds with `error: pad busy: …; retry
   shortly` (exit 2) instead of hanging until you press Ctrl+C.
-- Unchecking a repeating task leaves the next occurrence that was created
-  when it was checked, so the pad holds two open copies of the task.
 - Reminders sync skips repeat rules and subtasks, never creates or deletes
   Reminders lists, and propagates deletions only for pairs from an earlier
   sync.
-- The `osascript` call has no timeout: a hung Reminders.app hangs a sync.
+- An `osascript` call that exceeds 120 seconds raises a `SyncError`
+  naming Reminders.app as the suspect; a hung app no longer hangs a sync
+  forever.
 - `orchpad_promote` needs the `hermes` executable on `PATH`, and a kanban
   call that exceeds 120 seconds is killed as an error.
 - `orchpad-hermes audit-shared` opens the pads it reads, and opening a pad

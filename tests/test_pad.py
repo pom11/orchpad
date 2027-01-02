@@ -424,3 +424,49 @@ def test_notes_are_not_archived_by_clear_and_do_not_count(pad):
     assert pad.clear() == []
     assert pad.list("note") == [note]
     assert pad.stats()["notes"] == 1
+
+
+def test_uncheck_removes_the_occurrence_the_check_created(pad):
+    """A mis-clicked repeating task leaves nothing behind.
+
+    The defect: ``check`` on a repeating task appended a fresh pending
+    occurrence, but un-checking only flipped the parent back — the
+    phantom stayed, so every mis-click accumulated a duplicate on the
+    pad forever.
+    """
+
+    item = pad.add_task("water plants", due="2026-12-01", repeat="weekly")
+    done, occurrence = pad.check(item.id)
+    assert done.status == "done"
+    assert occurrence.status == "pending"
+
+    (reopened,) = pad.check(item.id)
+    assert reopened.status == "pending"
+    assert reopened.id == item.id
+    # The phantom occurrence is gone — the pad holds the task exactly once.
+    assert [entry.id for entry in pad.list()] == [item.id]
+    # The reserved marker was consumed with it.
+    assert "next-occurrence" not in pad.list()[0].links
+
+    # Re-checking behaves normally: exactly one fresh occurrence again.
+    pad.check(item.id)
+    ids = [entry.id for entry in pad.list()]
+    assert len(ids) == 2 and ids[0] == item.id
+
+
+def test_uncheck_keeps_a_completed_or_edited_occurrence(pad):
+    """Only the untouched, still-pending copy is taken back."""
+
+    item = pad.add_task("standup", due="2026-12-01", repeat="daily")
+    _, occurrence = pad.check(item.id)
+    pad.check(occurrence.id)  # the fresh copy was really done
+
+    pad.check(item.id)  # un-check the parent
+    ids = [entry.id for entry in pad.list()]
+    assert occurrence.id in ids
+
+    item2 = pad.add_task("review", due="2026-12-02", repeat="daily")
+    _, fresh = pad.check(item2.id)
+    pad.edit(fresh.id, "review, renamed")
+    pad.check(item2.id)
+    assert any(entry.id == fresh.id for entry in pad.list())

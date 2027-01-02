@@ -19,6 +19,11 @@ from .model import (
 )
 from .store import Store, StoreError, Transaction
 
+#: Reserved link key naming the occurrence the last check of a repeating
+#: task created, so an un-check can remove it again. Never inherited:
+#: a fresh occurrence starts without its parent's bookkeeping links.
+OCCURRENCE_LINK = "next-occurrence"
+
 LIST_FILTERS = frozenset(STATUSES) | frozenset(KINDS) | {
     "starred",
     "archived",
@@ -333,13 +338,19 @@ class Pad:
                 if item.status == "done":
                     item.status = "pending"
                     item.completed_at = None
+                    self._drop_generated_occurrence(transaction, item, items)
                 else:
                     item.status = "done"
                     item.completed_at = stamp
                     if item.repeat:
-                        occurrences.append(
-                            self._next_occurrence(transaction, item, stamp, moment)
+                        occurrence = self._next_occurrence(
+                            transaction, item, stamp, moment
                         )
+                        occurrences.append(occurrence)
+                        # Name the fresh copy on its parent so an un-check
+                        # can take it back. The marker is reserved:
+                        # ``_next_occurrence`` never inherits it.
+                        item.links[OCCURRENCE_LINK] = str(occurrence.id)
                 item.updated_at = stamp
                 transaction.active["items"][str(item.id)] = item.to_dict()
                 results.append(item)
@@ -370,11 +381,13 @@ class Pad:
             # would make the auto-check in orchpad_list complete every
             # fresh occurrence against the already-finished card, forever.
             # The next occurrence starts without a card; free-form links
-            # (reference data, not per-occurrence work) carry over.
+            # (reference data, not per-occurrence work) carry over. The
+            # OCCURRENCE_LINK marker is the parent's own bookkeeping and
+            # stays behind with it.
             links={
                 key: value
                 for key, value in item.links.items()
-                if key != "kanban"
+                if key not in ("kanban", OCCURRENCE_LINK)
             },
             due=dates.advance(item.due, item.repeat, now_=moment),
             remind_at=dates.advance(item.remind_at, item.repeat, now_=moment),
@@ -387,6 +400,35 @@ class Pad:
         transaction.active["next_id"] = item_id + 1
         transaction.active["items"][str(item_id)] = occurrence.to_dict()
         return occurrence
+
+    @staticmethod
+    def _drop_generated_occurrence(
+        transaction: Transaction, item: Item, items: dict[int, Item]
+    ) -> None:
+        """Remove the pending copy an earlier check of ``item`` created.
+
+        ``check`` on a repeating task appends a fresh occurrence; un-check
+        without it (or with a mis-click) would leave that phantom on the
+        pad. Only an untouched, still-pending copy is removed — anything
+        the user completed or edited is real work and stays. The marker
+        is cleared either way: it has served its purpose.
+        """
+
+        marker = item.links.pop(OCCURRENCE_LINK, None)
+        if marker is None:
+            return
+        try:
+            occ_id = int(marker)
+        except ValueError:
+            return
+        occurrence = items.get(occ_id)
+        if (
+            occurrence is not None
+            and occurrence.kind == "task"
+            and occurrence.status == "pending"
+            and occurrence.description == item.description
+        ):
+            del transaction.active["items"][str(occ_id)]
 
     def begin(self, *ids: int) -> list[Item]:
         """Toggle ``in_progress`` for each task id."""

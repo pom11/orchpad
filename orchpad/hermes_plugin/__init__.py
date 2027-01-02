@@ -1,8 +1,8 @@
 """Hermes plugin entry point: register the orchpad agent tools.
 
 Hermes loads this directory from ``<profile home>/plugins/orchpad`` and
-calls :func:`register`.  Install it with
-``orchpad install-hermes-plugin --hermes-home DIR [--profile NAME]``.
+calls :func:`register`.  Install it with the ``orchpad-hermes`` console
+script: ``orchpad-hermes --hermes-home DIR [--profile NAME]``.
 """
 
 from __future__ import annotations

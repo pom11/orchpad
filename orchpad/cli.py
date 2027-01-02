@@ -145,6 +145,16 @@ def _format_item(
     marker = _due_marker(item, now)
     if marker:
         line += f" {marker}"
+    # A reminder set via the CLI or a tool was invisible without --json
+    # (audit A3-8): show the same key:value markers the due field uses.
+    if item.remind_at:
+        line += f" remind:{dates.format_when(item.remind_at)}"
+    if item.repeat:
+        line += f" repeat:{item.repeat}"
+    if item.url:
+        line += f" link:{item.url}"
+    if item.notes:
+        line += " notes"
     if item.tags:
         line += " " + " ".join(f"#{tag}" for tag in item.tags)
     if show_boards:
@@ -172,6 +182,45 @@ def _stats_payload(pad: Pad) -> dict[str, int]:
 
 def _item_dicts(items: Iterable[Item]) -> list[dict[str, Any]]:
     return [item.to_dict() for item in items]
+
+
+def _toggle_line(
+    items: Sequence[Item],
+    requested: Sequence[int],
+    on_word: str,
+    off_word: str,
+    is_on: Callable[[Item], bool],
+) -> str:
+    """One line for a toggle verb, naming WHICH direction happened.
+
+    ``Updated N item(s).`` printed identically whether a task was checked
+    or re-opened (and the same for begin/star), so a worker scripting on
+    CLI output could not tell the two apart. Toggle results are split by
+    where each requested item ended up; items NOT in ``requested`` are
+    fresh occurrences a repeating check appended — they get their own
+    tail, never a counted check.
+    """
+
+    requested_ids = set(requested)
+    on = sum(1 for item in items if item.id in requested_ids and is_on(item))
+    off = sum(
+        1 for item in items if item.id in requested_ids and not is_on(item)
+    )
+    fresh = [item.id for item in items if item.id not in requested_ids]
+
+    def counted(n: int, word: str) -> str:
+        return f"{word} {n} item{'s' if n != 1 else ''}."
+
+    if on and off:
+        line = f"{on_word} {on}, {off_word.casefold()} {off}."
+    elif on:
+        line = counted(on, on_word)
+    else:
+        line = counted(off, off_word)
+    if fresh:
+        ids = ", ".join(str(item_id) for item_id in fresh)
+        line += f" Next occurrence: {ids}."
+    return line + "\n"
 
 
 def _write_json(out: TextIO, payload: Any) -> None:
@@ -1160,27 +1209,54 @@ def _dispatch(args: argparse.Namespace, out: TextIO) -> int:
         return 0
 
     if action == "check":
-        items = pad.check(*_parse_ids(args.check), force=args.force)
+        ids = _parse_ids(args.check)
+        items = pad.check(*ids, force=args.force)
         if args.json:
             _write_json(out, {"items": _item_dicts(items)})
         else:
-            out.write(f"Updated {len(items)} item{'s' if len(items) != 1 else ''}.\n")
+            out.write(
+                _toggle_line(
+                    items,
+                    ids,
+                    "Checked",
+                    "Reopened",
+                    lambda item: item.status == "done",
+                )
+            )
         return 0
 
     if action == "begin":
-        items = pad.begin(*_parse_ids(args.begin))
+        ids = _parse_ids(args.begin)
+        items = pad.begin(*ids)
         if args.json:
             _write_json(out, {"items": _item_dicts(items)})
         else:
-            out.write(f"Updated {len(items)} item{'s' if len(items) != 1 else ''}.\n")
+            out.write(
+                _toggle_line(
+                    items,
+                    ids,
+                    "Started",
+                    "Stopped",
+                    lambda item: item.status == "in_progress",
+                )
+            )
         return 0
 
     if action == "star":
-        items = pad.star(*_parse_ids(args.star))
+        ids = _parse_ids(args.star)
+        items = pad.star(*ids)
         if args.json:
             _write_json(out, {"items": _item_dicts(items)})
         else:
-            out.write(f"Updated {len(items)} item{'s' if len(items) != 1 else ''}.\n")
+            out.write(
+                _toggle_line(
+                    items,
+                    ids,
+                    "Starred",
+                    "Unstarred",
+                    lambda item: item.starred,
+                )
+            )
         return 0
 
     if action == "edit":

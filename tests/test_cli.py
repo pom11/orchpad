@@ -684,3 +684,114 @@ def test_cli_help_lists_reminder_flags(env):
     assert result.returncode == 0
     for flag in ("--due", "--notes", "--url", "--sub", "--force"):
         assert flag in result.stdout
+
+
+def test_check_begin_star_name_their_direction(env):
+    """The three toggle verbs print different lines (A3-4).
+
+    The defect: ``Updated N item(s).`` was printed whether a task was
+    checked or re-opened, so a worker scripted on CLI output could not
+    tell the directions apart.
+    """
+
+    add_task(env, "one")
+    add_task(env, "two")
+    assert run(env, "--check", "1").stdout == "Checked 1 item.\n"
+    assert run(env, "--check", "1").stdout == "Reopened 1 item.\n"
+    assert run(env, "--check", "1").stdout == "Checked 1 item.\n"
+    # Mixed batch: 1 was done (reopens), 2 was pending (gets checked).
+    assert run(env, "--check", "1", "2").stdout == "Checked 1, reopened 1.\n"
+    assert run(env, "--begin", "2").stdout == "Started 1 item.\n"
+    assert run(env, "--begin", "2").stdout == "Stopped 1 item.\n"
+    assert run(env, "--star", "2").stdout == "Starred 1 item.\n"
+    assert run(env, "--star", "2").stdout == "Unstarred 1 item.\n"
+    # --json is untouched: full items, no prose.
+    payload = json.loads(run(env, "--check", "1", "--json").stdout)
+    assert payload["items"][0]["status"] in ("done", "pending")
+
+
+def test_check_of_repeating_task_names_the_fresh_occurrence(env):
+    """The appended occurrence is announced, not counted as a check."""
+
+    add_task(env, "daily")
+    due = run(env, "--due", "1", "2026-12-01")
+    assert due.returncode == 0, due.stderr
+    started = run(env, "--repeat", "1", "1d")
+    assert started.returncode == 0, started.stderr
+    assert run(env, "--check", "1").stdout == (
+        "Checked 1 item. Next occurrence: 2.\n"
+    )
+    # Un-check: the fresh copy is taken back, so nothing extra is shown.
+    assert run(env, "--check", "1").stdout == "Reopened 1 item.\n"
+    assert run(env, "--check", "1").stdout == (
+        "Checked 1 item. Next occurrence: 3.\n"
+    )
+
+
+def test_remind_repeat_link_and_notes_are_visible_in_the_view(env):
+    """A reminder set via the CLI shows without --json (A3-8).
+
+    The defect: ``_format_item`` skipped remind_at, repeat, url and
+    notes, so a reminder or link set through the CLI was invisible in
+    every human view.
+    """
+
+    add_task(env, "look at this")
+    for flag, args in (
+        ("--remind", ("1", "2026-12-31 09:30")),
+        ("--repeat", ("1", "1d")),
+        ("--url", ("1", "https://example.invalid/x")),
+        ("--notes", ("1", "see the attachment")),
+    ):
+        result = run(env, flag, *args)
+        assert result.returncode == 0, (flag, result.stderr)
+    listing = run(env, "--list").stdout
+    assert "remind:2026-12-31 09:30" in listing
+    assert "repeat:every 1 day" in listing
+    assert "link:https://example.invalid/x" in listing
+    assert " notes" in listing
+    # --json already carried these fields; it still does.
+    payload = json.loads(run(env, "--list", "--json").stdout)
+    item = payload["items"][0]
+    assert item["url"] == "https://example.invalid/x"
+
+
+def test_sub_with_unknown_parent_refuses(env):
+    """C5: a --sub parent id that is not on the pad is a named error."""
+
+    add_task(env, "real")
+    result = run(env, "--sub", "999", "orphan child")
+    assert result.returncode == 1
+    assert "no item with id 999" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_each_field_flag_clears_with_the_empty_string(env):
+    """C5: empty-string clearing pinned for every field flag."""
+
+    add_task(env, "clearable")
+    for flag, *values in (
+        ("--due", "2026-12-01"),
+        ("--remind", "2026-12-31 09:00"),
+        ("--repeat", "1d"),
+        ("--url", "https://example.invalid/x"),
+        ("--notes", "hello"),
+        ("--tags", "a", "b"),
+    ):
+        result = run(env, flag, "1", *values)
+        assert result.returncode == 0, (flag, result.stderr)
+    keys = ("due", "remind_at", "repeat", "url", "notes", "tags")
+    payload = json.loads(run(env, "--list", "--json").stdout)
+    assert all(payload["items"][0][key] for key in keys[:-1])
+    assert payload["items"][0]["tags"] == ["a", "b"]
+
+    # Clear each with the empty string (tags with no values).
+    for flag in ("--due", "--remind", "--repeat", "--url", "--notes"):
+        cleared = run(env, flag, "1", "")
+        assert cleared.returncode == 0, (flag, cleared.stderr)
+    cleared = run(env, "--tags", "1")
+    assert cleared.returncode == 0, cleared.stderr
+    payload = json.loads(run(env, "--list", "--json").stdout)
+    item = payload["items"][0]
+    assert all(item[key] is None for key in ("due", "remind_at", "repeat", "url", "notes"))
+    assert item["tags"] == []

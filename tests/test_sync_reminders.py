@@ -23,6 +23,7 @@ from orchpad.sync_reminders import (
     SyncError,
     decode_body,
     encode_body,
+    parse_mapping,
     run_sync,
 )
 
@@ -1040,3 +1041,53 @@ def test_run_sync_holds_the_sync_lock_through_the_backend(tmp_path):
 
     sync(pad, ProbingBackend({"Orchpad": []}))
     assert probe and probe["held"] is True
+
+
+# C5 — the named error paths had no tests; these pin them.
+
+
+def test_saved_maps_are_the_default_for_the_next_run(tmp_path):
+    """--save persists the maps AND the next map-less run reads them."""
+
+    pad = Pad(tmp_path / "pad")
+    pad.add_task("Task", ["Work"])
+    maps_path = tmp_path / "maps.json"
+    backend = FakeBackend({"Orchpad": []})
+    sync(
+        pad,
+        backend,
+        maps=("Work=Orchpad",),
+        save=True,
+        maps_path=maps_path,
+    )
+    second = run_sync(
+        pad,
+        None,  # no --map: must fall back to the saved file
+        backend=backend,
+        state_path=tmp_path / "state.json",
+        maps_path=maps_path,
+    )
+    assert any(
+        action["action"] == "create-reminder" for action in second["actions"]
+    )
+
+
+def test_malformed_maps_refuse_before_any_backend_call(tmp_path):
+    """parse_mapping names the expected shape; run_sync calls no backend."""
+
+    for bad in ("Work", "=Orchpad", "Work=", "   =   ", "Work=   "):
+        with pytest.raises(SyncError, match="BOARD=LIST"):
+            parse_mapping(bad)
+
+    pad = Pad(tmp_path / "pad")
+    pad.add_task("Task", ["Work"])
+    backend = FakeBackend({"Orchpad": []})
+    with pytest.raises(SyncError, match="BOARD=LIST"):
+        run_sync(
+            pad,
+            ["NoEquals"],
+            backend=backend,
+            state_path=tmp_path / "state.json",
+            maps_path=tmp_path / "maps.json",
+        )
+    assert backend.fetches == []
