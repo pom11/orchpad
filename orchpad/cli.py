@@ -145,6 +145,16 @@ def _format_item(
     marker = _due_marker(item, now)
     if marker:
         line += f" {marker}"
+    # A reminder set via the CLI or a tool was invisible without --json
+    # (audit A3-8): show the same key:value markers the due field uses.
+    if item.remind_at:
+        line += f" remind:{dates.format_when(item.remind_at)}"
+    if item.repeat:
+        line += f" repeat:{item.repeat}"
+    if item.url:
+        line += f" link:{item.url}"
+    if item.notes:
+        line += " notes"
     if item.tags:
         line += " " + " ".join(f"#{tag}" for tag in item.tags)
     if show_boards:

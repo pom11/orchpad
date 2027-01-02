@@ -726,3 +726,31 @@ def test_check_of_repeating_task_names_the_fresh_occurrence(env):
     assert run(env, "--check", "1").stdout == (
         "Checked 1 item. Next occurrence: 3.\n"
     )
+
+
+def test_remind_repeat_link_and_notes_are_visible_in_the_view(env):
+    """A reminder set via the CLI shows without --json (A3-8).
+
+    The defect: ``_format_item`` skipped remind_at, repeat, url and
+    notes, so a reminder or link set through the CLI was invisible in
+    every human view.
+    """
+
+    add_task(env, "look at this")
+    for flag, args in (
+        ("--remind", ("1", "2026-12-31 09:30")),
+        ("--repeat", ("1", "1d")),
+        ("--url", ("1", "https://example.invalid/x")),
+        ("--notes", ("1", "see the attachment")),
+    ):
+        result = run(env, flag, *args)
+        assert result.returncode == 0, (flag, result.stderr)
+    listing = run(env, "--list").stdout
+    assert "remind:2026-12-31 09:30" in listing
+    assert "repeat:every 1 day" in listing
+    assert "link:https://example.invalid/x" in listing
+    assert " notes" in listing
+    # --json already carried these fields; it still does.
+    payload = json.loads(run(env, "--list", "--json").stdout)
+    item = payload["items"][0]
+    assert item["url"] == "https://example.invalid/x"
