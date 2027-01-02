@@ -3,7 +3,7 @@
 All notable changes to orchpad. The shipped version lives in
 `pyproject.toml` (`orchpad --version`).
 
-## Unreleased
+## 0.3.4 — 2027-01-02
 
 ### Changed — CLI output
 
