@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -1063,3 +1064,46 @@ def test_list_shows_the_linked_card_state(tmp_path):
     tools._status_cache.clear()
     items = {item["id"]: item for item in tools.list()["items"]}
     assert items[task]["kanban_status"] == "archived"
+
+
+def _docstrings(package_dir):
+    import ast
+
+    for path in sorted(package_dir.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(
+                node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+            ):
+                doc = ast.get_docstring(node)
+                if doc:
+                    yield path.name, doc
+
+
+def test_plugin_docs_only_name_real_commands():
+    """F1: docs may not advertise a command that does not exist.
+
+    The defect: this package's own docstring told readers to install
+    with ``orchpad install-hermes-plugin`` — a verb the main CLI never
+    had (typing it is an unrecognized-arguments error). The main CLI
+    takes only flags, so any hyphenated ``orchpad <verb>`` is a phantom;
+    the only hyphenated name allowed is a real console script.
+    """
+
+    from pathlib import Path
+
+    import orchpad
+
+    root = Path(orchpad.__file__).resolve().parent.parent
+    text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    section = text.split("[project.scripts]", 1)[1].split("[", 1)[0]
+    scripts = set(re.findall(r'(?m)^([a-z][a-z0-9-]*)\s*=', section))
+    assert "orchpad-hermes" in scripts
+
+    for name, doc in _docstrings(Path(plugin_tools.__file__).parent):
+        for verb in re.findall(r"orchpad ([a-z]+(?:-[a-z0-9-]+)+)", doc):
+            raise AssertionError(f"{name} advertises phantom verb: orchpad {verb}")
+        for suffix in re.findall(r"orchpad-([a-z][a-z0-9-]*)", doc):
+            assert f"orchpad-{suffix}" in scripts, (
+                f"{name} names a non-installed command: orchpad-{suffix}"
+            )
