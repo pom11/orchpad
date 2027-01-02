@@ -28,6 +28,18 @@ CACHE_TTL_SECONDS = 300
 
 FIELD_ACTIONS = ("due", "remind", "repeat", "notes", "url", "tags", "parent")
 
+#: Fields each action writes itself, under their final field names.  An
+#: action and the top-level fields must not name the same one — see
+#: :meth:`OrchpadTools.update`.
+_ACTION_WRITES = {
+    "check": ("status", "completed_at"),
+    "begin": ("status",),
+    "star": ("starred",),
+    "priority": ("priority",),
+    "edit": ("description",),
+    "move": ("boards",),
+}
+
 #: Every verb ``orchpad_update`` accepts — the single source of truth for
 #: both the served schema enum and the refusal that names them.
 ACTION_VERBS = (
@@ -510,6 +522,19 @@ class OrchpadTools:
         fields: Mapping[str, Any] | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
+        if fields:
+            written = _ACTION_WRITES.get(action)
+            if written is None and action in FIELD_ACTIONS:
+                written = ("remind_at" if action == "remind" else action,)
+            clash = sorted(set(written or ()) & set(fields))
+            if clash:
+                # Without this the action writes the field, the fields
+                # pass writes it again and the LAST write wins silently —
+                # the value the caller led with vanishes with no signal.
+                raise ValueError(
+                    f"{', '.join(clash)} given twice: action "
+                    f"{action!r} already writes it — pass that field once"
+                )
         pad = self.pad
         if action == "check":
             item = pad.check(item_id, force=force)[0]

@@ -979,3 +979,54 @@ def test_unknown_verb_refuses_with_the_allowed_list(handlers):
         assert "allowed actions:" in error
         for allowed in plugin_tools.ACTION_VERBS:
             assert allowed in error, f"{allowed} missing from the refusal"
+
+
+def test_update_refuses_the_same_field_given_twice(tools, handlers):
+    """Action + top-level field for one field: no silent last-write-wins.
+
+    The defect: ``orchpad_update(id, action="due", value=..., due=...)``
+    wrote the field twice in two transactions and the LAST one won with
+    no signal — a value the caller led with vanished.
+    """
+
+    task = tools.add(description="write once", due="2026-12-01")["id"]
+
+    payload = json.loads(
+        handlers["orchpad_update"](
+            {
+                "id": task,
+                "action": "due",
+                "value": "2026-12-05",
+                "due": "2026-12-20",
+            }
+        )
+    )
+    assert payload["ok"] is False
+    assert "due" in payload["error"] and "twice" in payload["error"]
+
+    # The remind action writes remind_at — the clash names the real field.
+    payload = json.loads(
+        handlers["orchpad_update"](
+            {
+                "id": task,
+                "action": "remind",
+                "value": "today 09:00",
+                "remind_at": "2026-12-31T07:00:00+00:00",
+            }
+        )
+    )
+    assert payload["ok"] is False
+    assert "remind_at" in payload["error"]
+
+    # Nothing was written: the due from add() still stands.
+    assert tools.list()["items"][0]["due"] == "2026-12-01"
+
+    # A non-clashing field still rides along with an action.
+    payload = json.loads(
+        handlers["orchpad_update"](
+            {"id": task, "action": "begin", "notes": "moving"}
+        )
+    )
+    assert payload["ok"] is True
+    assert payload["item"]["status"] == "in_progress"
+    assert payload["item"]["notes"] == "moving"
