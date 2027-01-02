@@ -1107,3 +1107,21 @@ def test_plugin_docs_only_name_real_commands():
             assert f"orchpad-{suffix}" in scripts, (
                 f"{name} names a non-installed command: orchpad-{suffix}"
             )
+
+
+def test_handler_with_missing_required_arg_answers_in_words(handlers):
+    """C5: a call missing `id`/`action` is an honest error payload.
+
+    The schema is advisory — a handler called with an absent required
+    key must answer with ok=False prose, not raise KeyError through the
+    tool wrapper.
+    """
+
+    for args in ({}, {"id": 1}, {"action": "check"}):
+        payload = json.loads(handlers["orchpad_update"](args))
+        assert payload["ok"] is False
+        assert isinstance(payload["error"], str) and payload["error"]
+    for args in ({}, {"kind": "task"}):
+        payload = json.loads(handlers["orchpad_add"](args))
+        assert payload["ok"] is False
+        assert isinstance(payload["error"], str) and payload["error"]

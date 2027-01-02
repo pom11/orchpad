@@ -754,3 +754,44 @@ def test_remind_repeat_link_and_notes_are_visible_in_the_view(env):
     payload = json.loads(run(env, "--list", "--json").stdout)
     item = payload["items"][0]
     assert item["url"] == "https://example.invalid/x"
+
+
+def test_sub_with_unknown_parent_refuses(env):
+    """C5: a --sub parent id that is not on the pad is a named error."""
+
+    add_task(env, "real")
+    result = run(env, "--sub", "999", "orphan child")
+    assert result.returncode == 1
+    assert "no item with id 999" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_each_field_flag_clears_with_the_empty_string(env):
+    """C5: empty-string clearing pinned for every field flag."""
+
+    add_task(env, "clearable")
+    for flag, *values in (
+        ("--due", "2026-12-01"),
+        ("--remind", "2026-12-31 09:00"),
+        ("--repeat", "1d"),
+        ("--url", "https://example.invalid/x"),
+        ("--notes", "hello"),
+        ("--tags", "a", "b"),
+    ):
+        result = run(env, flag, "1", *values)
+        assert result.returncode == 0, (flag, result.stderr)
+    keys = ("due", "remind_at", "repeat", "url", "notes", "tags")
+    payload = json.loads(run(env, "--list", "--json").stdout)
+    assert all(payload["items"][0][key] for key in keys[:-1])
+    assert payload["items"][0]["tags"] == ["a", "b"]
+
+    # Clear each with the empty string (tags with no values).
+    for flag in ("--due", "--remind", "--repeat", "--url", "--notes"):
+        cleared = run(env, flag, "1", "")
+        assert cleared.returncode == 0, (flag, cleared.stderr)
+    cleared = run(env, "--tags", "1")
+    assert cleared.returncode == 0, cleared.stderr
+    payload = json.loads(run(env, "--list", "--json").stdout)
+    item = payload["items"][0]
+    assert all(item[key] is None for key in ("due", "remind_at", "repeat", "url", "notes"))
+    assert item["tags"] == []
