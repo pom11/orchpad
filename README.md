@@ -7,8 +7,10 @@ flag syntax, plus reminders-style fields (due, remind, repeat, notes, URL,
 tags, subtasks), a concurrency-safe atomic store, `--json` everywhere,
 multi-pad views, an Apple Reminders sync, and a Hermes agent plugin.
 
-Status: early development (0.3.x). The CLI surface and storage format may
-still change between minor releases.
+Status: early development. The CLI surface and storage format may
+still change between minor releases. The shipped version is the one in
+``pyproject.toml`` — print it with ``orchpad --version``; this page never
+restates it, so it cannot disagree.
 
 ## Install
 
