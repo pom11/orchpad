@@ -1030,3 +1030,36 @@ def test_update_refuses_the_same_field_given_twice(tools, handlers):
     assert payload["ok"] is True
     assert payload["item"]["status"] == "in_progress"
     assert payload["item"]["notes"] == "moving"
+
+
+def test_list_shows_the_linked_card_state(tmp_path):
+    """The card state sits next to the link it was fetched for (A3-7).
+
+    The defect: ``orchpad_list`` auto-checked against the kanban card and
+    then THREW the state away — the payload carried the link, never the
+    card status, so a worker could not see the state beside the link.
+    """
+
+    runner = StubRunner(create={"id": "t_9", "status": "ready"}, status="ready")
+    tools = plugin_tools.OrchpadTools(tmp_path / "pad", runner=runner)
+    plain = tools.add(description="no card")["id"]
+    task = tools.add(description="promoted work")["id"]
+    tools.promote(task, "work")
+
+    items = {item["id"]: item for item in tools.list()["items"]}
+    assert items[task]["links"]["kanban"] == "work/t_9"
+    assert items[task]["kanban_status"] == "ready"
+    assert "kanban_status" not in items[plain]
+
+    # A failed read is None — no state, not a false "no card".
+    tools._status_cache.clear()
+    runner.fail = True
+    items = {item["id"]: item for item in tools.list()["items"]}
+    assert items[task]["kanban_status"] is None
+
+    # An archived card is shown next to the link (and auto-checks).
+    runner.fail = False
+    runner.status = "archived"
+    tools._status_cache.clear()
+    items = {item["id"]: item for item in tools.list()["items"]}
+    assert items[task]["kanban_status"] == "archived"

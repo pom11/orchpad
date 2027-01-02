@@ -601,9 +601,27 @@ class OrchpadTools:
                 seen.add(item.id)
                 combined.append(item)
         return {
-            "items": [item.to_dict() for item in combined],
+            "items": [self._with_card_state(item) for item in combined],
             "stats": self.pad.stats(),
         }
+
+    def _with_card_state(self, item: Any) -> dict[str, Any]:
+        """The item payload, plus the linked kanban card's state.
+
+        ``_sync_linked`` already paid for this read (it auto-checks
+        against the card through the 5-minute cache); throwing it away
+        meant a worker saw the link but never the card state beside it
+        (audit A3-7). ``None`` = no readable state, not "no card".
+        """
+
+        payload = item.to_dict()
+        link = payload.get("links", {}).get("kanban")
+        if not link or "/" not in link:
+            return payload
+        board, _, card = link.partition("/")
+        if board and card:
+            payload["kanban_status"] = self._kanban_status(board, card)
+        return payload
 
     def promote(
         self,
